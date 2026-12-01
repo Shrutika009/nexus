@@ -87,6 +87,21 @@ class _RawBlock:
     single_line: bool
     top: float  # fraction of page height
     bottom: float
+    numbered_level: int = 0  # >0 for "2.4.1. Title"-style section headings
+
+
+# "2.4 Title", "2.4.1. Title": at least two numeric components (a bare "1." is
+# usually a list item), a capitalised title, no sentence punctuation, no TOC dots.
+_NUMBERED_HEADING = re.compile(r"^(\d+(?:\.\d+)+)\.?\s+[A-Z][^.:;]{0,100}$")
+_MAX_NUMBERED_HEADING_WORDS = 12
+_SECTION_NUMBER = re.compile(r"^\d+(?:\.\d+)+\.?$")
+
+
+def _numbered_level(line: str) -> int:
+    m = _NUMBERED_HEADING.match(line)
+    if m is None or len(line.split()) > _MAX_NUMBERED_HEADING_WORDS:
+        return 0
+    return min(m.group(1).count(".") + 1, 6)
 
 
 def normalize(text: str) -> str:
@@ -121,6 +136,7 @@ def _extract_raw_blocks(doc: pymupdf.Document) -> list[_RawBlock]:
             if b.get("type") != 0:
                 continue
             lines: list[str] = []
+            line_boxes: list[tuple[float, float]] = []
             size_weight: Counter[float] = Counter()
             bold_chars = total_chars = 0
             for line in b["lines"]:
@@ -133,20 +149,62 @@ def _extract_raw_blocks(doc: pymupdf.Document) -> list[_RawBlock]:
                     total_chars += n
                     if span["flags"] & _BOLD_FLAG or "bold" in span["font"].lower():
                         bold_chars += n
-                lines.append("".join(parts))
+                if "".join(parts).strip():
+                    lines.append("".join(parts))
+                    line_boxes.append((line["bbox"][1], line["bbox"][3]))
             text = normalize(_join_lines(lines))
             if not text or total_chars == 0:
                 continue
             _x0, y0, _x1, y1 = b["bbox"]
+            size = size_weight.most_common(1)[0][0]
+            bold = bold_chars >= 0.8 * total_chars
+
+            # A numbered heading set in body type is often the first line of the
+            # paragraph's block; split it off so it can be recognised.
+            # Some PDFs place the number and the title as separate runs
+            # ("2.4.1." | "Security Controls"); treat them as one heading line.
+            numbered_run = _SECTION_NUMBER.match(lines[0].strip()) and len(lines) > 1
+            head_lines = 2 if numbered_run else 1
+            first = normalize(" ".join(ln.strip() for ln in lines[:head_lines]))
+            level = _numbered_level(first)
+            if level and len(lines) > head_lines:
+                rest = normalize(_join_lines(lines[head_lines:]))
+                raw.append(
+                    _RawBlock(
+                        first,
+                        pno,
+                        size,
+                        bold,
+                        True,
+                        y0 / height,
+                        line_boxes[head_lines - 1][1] / height,
+                        numbered_level=level,
+                    )
+                )
+                if rest:
+                    raw.append(
+                        _RawBlock(
+                            rest,
+                            pno,
+                            size,
+                            bold,
+                            len(lines) == head_lines + 1,
+                            line_boxes[head_lines][0] / height,
+                            y1 / height,
+                        )
+                    )
+                continue
+            whole_is_heading = bool(level) and head_lines == len(lines)
             raw.append(
                 _RawBlock(
-                    text=text,
+                    text=first if whole_is_heading else text,
                     page=pno,
-                    size=size_weight.most_common(1)[0][0],
-                    bold=bold_chars >= 0.8 * total_chars,
-                    single_line=len([ln for ln in lines if ln.strip()]) == 1,
+                    size=size,
+                    bold=bold,
+                    single_line=len(lines) == 1 or whole_is_heading,
                     top=y0 / height,
                     bottom=y1 / height,
+                    numbered_level=level if whole_is_heading else 0,
                 )
             )
     return raw
@@ -158,7 +216,8 @@ def _drop_running_boilerplate(raw: list[_RawBlock], page_count: int) -> tuple[li
         return raw, 0
 
     def key(b: _RawBlock) -> str | None:
-        in_margin = b.bottom <= _MARGIN or b.top >= 1 - _MARGIN
+        # A header *starts* near the top; a footer *ends* near the bottom.
+        in_margin = b.top <= _MARGIN or b.bottom >= 1 - _MARGIN
         return re.sub(r"\d+", "#", b.text.lower()) if in_margin else None
 
     pages_by_key: defaultdict[str, set[int]] = defaultdict(set)
@@ -178,13 +237,50 @@ def _body_size(raw: list[_RawBlock]) -> float:
     return weight.most_common(1)[0][0]
 
 
+_BULLETS = ("\N{BULLET}", "\N{BLACK SMALL SQUARE}", "\N{EN DASH}", "-", "*", "\N{WHITE BULLET}")
+
+
 def _looks_like_heading(b: _RawBlock, body: float) -> bool:
     words = len(b.text.split())
     if words == 0 or words > _MAX_HEADING_WORDS or b.text.endswith((".", ",", ";")):
         return False
+    if b.text.startswith(_BULLETS):  # a bold list item is not a section
+        return False
+    if b.numbered_level:
+        return True
     bigger = b.size >= body * 1.15
     bold_line = b.bold and b.single_line and b.size >= body * 0.95
     return bigger or bold_line
+
+
+def _merge_split_headings(raw: list[_RawBlock], body: float) -> list[_RawBlock]:
+    """Join a heading that the PDF laid out as several blocks (a long title wrapped
+    onto two lines) so it becomes one heading rather than a stack of nested ones."""
+    out: list[_RawBlock] = []
+    for b in raw:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and prev.page == b.page
+            and prev.size == b.size
+            and _looks_like_heading(prev, body)
+            and _looks_like_heading(b, body)
+            and not prev.numbered_level
+            and not b.numbered_level
+            and prev.text.lower() != b.text.lower()
+        ):
+            out[-1] = _RawBlock(
+                text=f"{prev.text} {b.text}",
+                page=b.page,
+                size=b.size,
+                bold=prev.bold and b.bold,
+                single_line=True,
+                top=prev.top,
+                bottom=b.bottom,
+            )
+        else:
+            out.append(b)
+    return out
 
 
 def parse_pdf(data: bytes, *, max_pages: int = 2000) -> ParsedDocument:
@@ -216,7 +312,11 @@ def parse_pdf(data: bytes, *, max_pages: int = 2000) -> ParsedDocument:
         )
 
     body = _body_size(raw)
-    heading_sizes = sorted({b.size for b in raw if _looks_like_heading(b, body)}, reverse=True)
+    raw = _merge_split_headings(raw, body)
+    heading_sizes = sorted(
+        {b.size for b in raw if _looks_like_heading(b, body) and not b.numbered_level},
+        reverse=True,
+    )
     level_of = {size: min(i + 1, 6) for i, size in enumerate(heading_sizes)}
 
     blocks: list[Block] = []
@@ -234,7 +334,13 @@ def parse_pdf(data: bytes, *, max_pages: int = 2000) -> ParsedDocument:
                 char_start=pos,
                 char_end=pos + len(b.text),
                 is_heading=heading,
-                heading_level=level_of[b.size] if heading else 0,
+                # Numbered sections nest by their numbering ("2.4.1" is below "2.4"),
+                # one level under the document's top-size heading.
+                heading_level=(
+                    min(b.numbered_level + 1, 6)
+                    if heading and b.numbered_level
+                    else (level_of[b.size] if heading else 0)
+                ),
             )
         )
         parts.append(b.text)

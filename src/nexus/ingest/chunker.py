@@ -46,11 +46,15 @@ class ChunkDraft:
     page_end: int
     heading_path: tuple[str, ...]
 
+    def context(self, title: str | None) -> str:
+        """Document title and section path: what a short chunk means on its own.
+        Stored with the chunk so keyword search sees the same context as dense search."""
+        return "\n".join(h for h in (title, " > ".join(self.heading_path)) if h)
+
     def embedding_input(self, title: str | None) -> str:
-        """What gets embedded: title and section path give short chunks their context.
-        The stored ``text`` stays the exact source span, for citations."""
-        header = [h for h in (title, " > ".join(self.heading_path)) if h]
-        return "\n".join([*header, "", self.text]) if header else self.text
+        """What gets embedded. The stored ``text`` stays the exact source span, for citations."""
+        context = self.context(title)
+        return f"{context}\n\n{self.text}" if context else self.text
 
 
 @dataclass(frozen=True, slots=True)

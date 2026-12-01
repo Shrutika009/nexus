@@ -186,6 +186,7 @@ async def _ingest_locked(ctx: IngestContext, document_id: uuid.UUID) -> Outcome:
                     "char_start": d.char_start,
                     "char_end": d.char_end,
                     "heading_path": list(d.heading_path),
+                    "context": d.context(title),
                     "embedding": v,
                     "embedding_model": ctx.embedder.model_version,
                 }
