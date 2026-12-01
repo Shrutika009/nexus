@@ -94,6 +94,15 @@ class Settings(BaseSettings):
         default=0.0, ge=0, description="Test-only: slow down the fake embedder (crash testing)."
     )
 
+    # --- search (see docs/adr/0007-hybrid-retrieval-and-evaluation.md) ---------
+    # Defaults are fixed a priori (RRF k=60 from Cormack et al., 2009; equal
+    # weights), not tuned on the golden set; the eval reports a sensitivity sweep.
+    search_candidates: int = Field(default=50, ge=1, le=500)
+    rrf_k: int = Field(default=60, ge=1)
+    rrf_dense_weight: float = Field(default=1.0, ge=0)
+    rrf_sparse_weight: float = Field(default=1.0, ge=0)
+    hnsw_ef_search: int = Field(default=100, ge=1, le=1000)
+
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:
         if not (self.chunk_overlap_tokens < self.chunk_target_tokens <= self.chunk_max_tokens):

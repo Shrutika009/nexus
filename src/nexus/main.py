@@ -13,11 +13,12 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from nexus import __version__
-from nexus.api import documents, health
+from nexus.api import documents, health, search
 from nexus.core.config import Settings, get_settings
 from nexus.core.logging import configure_logging
 from nexus.core.middleware import RequestContextMiddleware
 from nexus.db.session import create_engine, create_sessionmaker
+from nexus.ingest.embedder import open_embedder
 from nexus.ingest.queue import ArqIngestQueue
 from nexus.storage import S3ObjectStore
 
@@ -49,6 +50,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.store = store
             if not hasattr(app.state, "queue"):
                 app.state.queue = ArqIngestQueue(redis, settings.ingest_queue_name)
+            if not hasattr(app.state, "embedder"):
+                # Resolved lazily: the API starts (and keyword search works) even if
+                # the embedding service is down.
+                app.state.embedder = await open_embedder(settings, stack)
 
             async def check_db() -> None:
                 async with engine.connect() as conn:
@@ -79,4 +84,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
     app.include_router(documents.router)
+    app.include_router(search.router)
     return app
