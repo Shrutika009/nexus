@@ -13,25 +13,28 @@ help: ## List targets
 	cp .env.example .env
 
 # ---------------------------------------------------------------- stack
-.PHONY: up up-llm down logs ps pull-models
-up: .env ## Build and start the full stack (API on :8000)
-	docker compose up -d --build --wait api
-
-up-llm: .env ## Also start Ollama (large download on first run)
-	docker compose --profile llm up -d --build --wait api ollama
+.PHONY: up down logs ps pull-models org bench
+up: .env ## Build and start the stack: API on :8000, worker, Postgres, Redis, storage, Ollama
+	docker compose up -d --build --wait api worker
 
 down: ## Stop the stack (keeps volumes)
-	docker compose --profile llm down
+	docker compose down
 
-logs: ## Tail API logs
-	docker compose logs -f api
+logs: ## Tail API and worker logs
+	docker compose logs -f api worker
 
 ps: ## Show service status
 	docker compose ps
 
-pull-models: up-llm ## Download the configured LLM and embedding models into Ollama
+pull-models: ## Download the LLM (large; needed from Phase 3). The embedding model is pulled by `make up`.
 	docker compose exec ollama ollama pull $(or $(NEXUS_LLM_MODEL),llama3.1:8b)
-	docker compose exec ollama ollama pull $(or $(NEXUS_EMBEDDING_MODEL),nomic-embed-text)
+
+org: ## Create an organization: make org name="Acme"
+	docker compose exec api nexus-admin org create "$(name)"
+
+bench: ## Ingestion benchmark: make bench org=<org-id> [corpus=.corpus]
+	python scripts/make_corpus.py --out $(or $(corpus),.corpus)
+	python scripts/bench_ingest.py --corpus $(or $(corpus),.corpus) --org $(org)
 
 # ---------------------------------------------------------------- dev
 .PHONY: install lock dev migrate revision

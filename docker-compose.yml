@@ -6,9 +6,18 @@ x-app-env: &app-env
   NEXUS_LOG_JSON: "true"
   NEXUS_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
   NEXUS_REDIS_URL: redis://redis:6379/0
+  NEXUS_S3_ENDPOINT_URL: http://storage:8333
+  NEXUS_S3_BUCKET: ${NEXUS_S3_BUCKET:-nexus-documents}
+  NEXUS_S3_ACCESS_KEY_ID: ${NEXUS_S3_ACCESS_KEY_ID:-nexus-local}
+  NEXUS_S3_SECRET_ACCESS_KEY: ${NEXUS_S3_SECRET_ACCESS_KEY:-nexus-local-secret}
+  NEXUS_S3_CREATE_BUCKET: "true"
   NEXUS_OLLAMA_BASE_URL: http://ollama:11434
   NEXUS_LLM_MODEL: ${NEXUS_LLM_MODEL:-llama3.1:8b}
+  NEXUS_EMBEDDING_PROVIDER: ${NEXUS_EMBEDDING_PROVIDER:-ollama}
   NEXUS_EMBEDDING_MODEL: ${NEXUS_EMBEDDING_MODEL:-nomic-embed-text}
+  NEXUS_WORKER_CONCURRENCY: ${NEXUS_WORKER_CONCURRENCY:-4}
+  NEXUS_INGEST_JOB_TIMEOUT_S: ${NEXUS_INGEST_JOB_TIMEOUT_S:-900}
+  NEXUS_FAKE_EMBEDDING_DELAY_S: ${NEXUS_FAKE_EMBEDDING_DELAY_S:-0}
 
 services:
   postgres:
@@ -34,12 +43,39 @@ services:
       timeout: 3s
       retries: 20
 
-  # Opt-in (`make up-llm`): several GB, and unused until generation lands in Phase 3.
+  # S3-compatible object storage (Apache-2.0). MinIO stopped publishing
+  # community images; any S3 API works here, and AWS S3 in production.
+  storage:
+    image: chrislusf/seaweedfs:${SEAWEEDFS_IMAGE_TAG:-4.56}
+    command: ["server", "-s3", "-dir=/data"]
+    ports: ["127.0.0.1:${STORAGE_HOST_PORT:-8333}:8333"]
+    volumes: [objects:/data]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
   ollama:
     image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
-    profiles: ["llm"]
     ports: ["127.0.0.1:${OLLAMA_HOST_PORT:-11434}:11434"]
     volumes: [ollama:/root/.ollama]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # One-shot: pull the (small) embedding model so ingestion works after `make up`.
+  # The LLM is large and only needed from Phase 3: `make pull-models`.
+  ollama-pull:
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
+    entrypoint: ["ollama", "pull", "${NEXUS_EMBEDDING_MODEL:-nomic-embed-text}"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama: { condition: service_healthy }
+    restart: "no"
 
   migrate:
     build: .
@@ -58,7 +94,23 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
+      storage: { condition: service_healthy }
+
+  worker:
+    build: .
+    image: nexus-api:local
+    command: ["nexus-worker"]
+    environment: *app-env
+    restart: unless-stopped
+    healthcheck:
+      disable: true  # the image's HTTP healthcheck is for the API
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      storage: { condition: service_healthy }
+      ollama-pull: { condition: service_completed_successfully }
 
 volumes:
   pgdata:
+  objects:
   ollama:

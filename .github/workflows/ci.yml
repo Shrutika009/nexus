@@ -52,8 +52,18 @@ jobs:
       NEXUS_ENV: test
       NEXUS_DATABASE_URL: postgresql+asyncpg://nexus:ci-only@localhost:5432/nexus
       NEXUS_REDIS_URL: redis://localhost:6379/0
+      NEXUS_S3_ENDPOINT_URL: http://localhost:8333
+      NEXUS_S3_ACCESS_KEY_ID: ci
+      NEXUS_S3_SECRET_ACCESS_KEY: ci-only
+      NEXUS_EMBEDDING_PROVIDER: fake
     steps:
       - uses: actions/checkout@v4
+      # Service containers can't take a command, and SeaweedFS needs one.
+      - name: Start S3-compatible storage
+        run: |
+          docker run -d --name storage -p 8333:8333 chrislusf/seaweedfs:4.56 server -s3 -dir=/data
+          for i in $(seq 1 60); do curl -sf http://localhost:8333/healthz && exit 0; sleep 1; done
+          docker logs storage; exit 1
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.10"
