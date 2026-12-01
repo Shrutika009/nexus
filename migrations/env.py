@@ -8,6 +8,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from nexus.core.config import get_settings
+from nexus.db import models  # noqa: F401  (registers tables on Base.metadata)
 from nexus.db.base import Base
 
 config = context.config
