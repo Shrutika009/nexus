@@ -15,6 +15,7 @@ from sqlalchemy import (
     ARRAY,
     BigInteger,
     CheckConstraint,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -25,7 +26,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from nexus.db.base import Base
@@ -134,6 +135,14 @@ class Chunk(Base):
         UniqueConstraint("document_id", "ordinal", name="uq_chunks_document_id_ordinal"),
         CheckConstraint("char_start < char_end", name="span_nonempty"),
         CheckConstraint("page_start <= page_end", name="pages_ordered"),
+        Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+        Index(
+            "ix_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -150,6 +159,12 @@ class Chunk(Base):
     char_end: Mapped[int] = mapped_column(Integer, nullable=False)
     heading_path: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default="{}"
+    )
+    # Document title + heading path; searched by both retrievers (migration 0003).
+    context: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    tsv: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('english', context || ' ' || text)", persisted=True),
     )
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
     embedding_model: Mapped[str] = mapped_column(String(200), nullable=False)
