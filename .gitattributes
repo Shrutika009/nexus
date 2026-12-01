@@ -1,0 +1,7 @@
+# Store and check out text files with LF everywhere, including on Windows
+# (core.autocrlf=true would otherwise convert them to CRLF). Shell scripts,
+# the Dockerfile and YAML must stay LF to work inside Linux containers.
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
