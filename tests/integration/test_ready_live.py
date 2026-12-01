@@ -23,7 +23,7 @@ async def test_ready_against_real_dependencies() -> None:
     ):
         resp = await c.get("/ready")
     assert resp.status_code == 200, resp.text
-    assert resp.json()["checks"] == {"database": "ok", "redis": "ok"}
+    assert resp.json()["checks"] == {"database": "ok", "redis": "ok", "storage": "ok"}
 
 
 async def test_migrations_enabled_pgvector() -> None:
