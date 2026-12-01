@@ -25,3 +25,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# benchmark corpus (regenerate with scripts/make_corpus.py)
+.corpus/
