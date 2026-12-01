@@ -6,13 +6,19 @@ the chunks that are out of date.
 """
 
 import asyncio
+import contextlib
 import hashlib
+import logging
 import math
 import struct
 from collections.abc import Sequence
 from typing import Protocol
 
 import httpx
+
+from nexus.core.config import Settings
+
+log = logging.getLogger(__name__)
 
 
 class EmbeddingError(Exception):
@@ -26,6 +32,10 @@ class EmbeddingConfigError(Exception):
 class Embedder(Protocol):
     @property
     def model_version(self) -> str: ...
+
+    async def ensure_version(self) -> str:
+        """Resolve (once) and return the versioned model name."""
+        ...
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]: ...
 
@@ -72,6 +82,9 @@ class OllamaEmbedder:
         raise EmbeddingConfigError(
             f"embedding model {self._model!r} is not pulled in Ollama (run `make pull-models`)"
         )
+
+    async def ensure_version(self) -> str:
+        return self._version if self._version is not None else await self.resolve_version()
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         out: list[list[float]] = []
@@ -121,6 +134,9 @@ class FakeEmbedder:
     def model_version(self) -> str:
         return "fake@1"
 
+    async def ensure_version(self) -> str:
+        return self.model_version
+
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         self.calls += 1
         if self._delay_s:
@@ -139,3 +155,36 @@ class FakeEmbedder:
         ints = struct.unpack(f"<{self._dim}i", raw[: self._dim * 4])
         norm = math.sqrt(sum(x * x for x in ints)) or 1.0
         return [x / norm for x in ints]
+
+
+async def open_embedder(
+    settings: Settings, stack: contextlib.AsyncExitStack, *, wait_s: float = 0
+) -> Embedder:
+    """Build the configured embedder. With ``wait_s``, block until the model is
+    resolvable (the worker); without, resolve lazily on first use (the API)."""
+    if settings.embedding_provider == "fake":
+        log.warning("using FAKE embeddings: vectors are meaningless (tests/benchmarks only)")
+        return FakeEmbedder(settings.embedding_dim, delay_s=settings.fake_embedding_delay_s)
+    client = await stack.enter_async_context(
+        httpx.AsyncClient(base_url=settings.ollama_base_url, timeout=settings.embedding_timeout_s)
+    )
+    embedder = OllamaEmbedder(
+        client,
+        model=settings.embedding_model,
+        dim=settings.embedding_dim,
+        batch_size=settings.embedding_batch_size,
+        document_prefix=settings.embedding_document_prefix,
+        query_prefix=settings.embedding_query_prefix,
+    )
+    deadline = asyncio.get_running_loop().time() + wait_s
+    while wait_s:
+        try:
+            version = await embedder.resolve_version()
+            log.info("embedding model resolved", extra={"model_version": version})
+            break
+        except EmbeddingError as exc:
+            if asyncio.get_running_loop().time() > deadline:
+                raise
+            log.info("waiting for Ollama", extra={"error": str(exc)})
+            await asyncio.sleep(2)
+    return embedder

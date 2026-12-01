@@ -4,13 +4,11 @@ Runs the ingestion job and, once a minute, the reconciler that re-enqueues
 documents whose jobs were lost.
 """
 
-import asyncio
 import contextlib
 import logging
 import uuid
 from typing import Any
 
-import httpx
 from arq import Retry, cron, func
 from arq.connections import RedisSettings
 from arq.worker import run_worker
@@ -19,38 +17,12 @@ from nexus.core.config import Settings, get_settings
 from nexus.core.logging import configure_logging, request_id_ctx
 from nexus.db.models import EMBEDDING_DIM
 from nexus.db.session import create_engine, create_sessionmaker
-from nexus.ingest.embedder import Embedder, EmbeddingError, FakeEmbedder, OllamaEmbedder
+from nexus.ingest.embedder import open_embedder
 from nexus.ingest.pipeline import IngestContext, RetryLaterError, reconcile, run_ingest_job
 from nexus.ingest.queue import INGEST_FUNCTION, ArqIngestQueue
 from nexus.storage import S3ObjectStore
 
 log = logging.getLogger("nexus.worker")
-
-
-async def _build_embedder(settings: Settings, stack: contextlib.AsyncExitStack) -> Embedder:
-    if settings.embedding_provider == "fake":
-        log.warning("using FAKE embeddings: vectors are meaningless (tests/benchmarks only)")
-        return FakeEmbedder(settings.embedding_dim, delay_s=settings.fake_embedding_delay_s)
-    client = await stack.enter_async_context(
-        httpx.AsyncClient(base_url=settings.ollama_base_url, timeout=settings.embedding_timeout_s)
-    )
-    embedder = OllamaEmbedder(
-        client,
-        model=settings.embedding_model,
-        dim=settings.embedding_dim,
-        batch_size=settings.embedding_batch_size,
-        document_prefix=settings.embedding_document_prefix,
-        query_prefix=settings.embedding_query_prefix,
-    )
-    for attempt in range(1, 31):  # Ollama may still be starting
-        try:
-            version = await embedder.resolve_version()
-            log.info("embedding model resolved", extra={"model_version": version})
-            return embedder
-        except EmbeddingError as exc:
-            log.info("waiting for Ollama", extra={"attempt": attempt, "error": str(exc)})
-            await asyncio.sleep(2)
-    raise RuntimeError("Ollama did not become reachable")
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -70,7 +42,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         engine=engine,
         sessionmaker=create_sessionmaker(engine),
         store=store,
-        embedder=await _build_embedder(settings, stack),
+        embedder=await open_embedder(settings, stack, wait_s=60),
         queue=ArqIngestQueue(ctx["redis"], settings.ingest_queue_name),
         settings=settings,
     )
