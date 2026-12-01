@@ -55,6 +55,13 @@ revision: ## New migration: make revision m="add documents"
 	alembic revision --autogenerate -m "$(m)"
 
 # ---------------------------------------------------------------- quality
+.PHONY: eval eval-baseline
+eval: ## Retrieval eval on the golden set (real embeddings; needs the stack up)
+	nexus-eval --check
+
+eval-baseline: ## Accept the current eval numbers as the CI baseline (commit eval/baseline.json)
+	nexus-eval --write-baseline
+
 .PHONY: lint fmt typecheck test test-integration check
 lint: ## Lint and format-check
 	ruff check .

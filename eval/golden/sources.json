@@ -1,0 +1,47 @@
+{
+  "description": "Golden retrieval set: six NIST publications (US federal government works, not subject to copyright in the United States). PDFs are downloaded on demand and verified by SHA-256; they are not committed.",
+  "documents": [
+    {
+      "file": "NIST.AI.100-1.pdf",
+      "title": "Artificial Intelligence Risk Management Framework (AI RMF 1.0)",
+      "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf",
+      "sha256": "7576edb531d9848825814ee88e28b1795d3a84b435b4b797d3670eafdc4a89f1",
+      "bytes": 1946127
+    },
+    {
+      "file": "NIST.CSWP.01162020.pdf",
+      "title": "NIST Privacy Framework, Version 1.0",
+      "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.01162020.pdf",
+      "sha256": "58e1f2373e1c8a5782f7ddfce677fa9fc15e2d920ec0ab97ee754697e91bc2f0",
+      "bytes": 827885
+    },
+    {
+      "file": "NIST.CSWP.29.pdf",
+      "title": "The NIST Cybersecurity Framework (CSF) 2.0",
+      "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+      "sha256": "3c31f46fee98cac0c4323453e5109291a213b4de7fef8c058af9bf67f717433c",
+      "bytes": 1518858
+    },
+    {
+      "file": "NIST.SP.800-218.pdf",
+      "title": "Secure Software Development Framework (SSDF) Version 1.1",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-218.pdf",
+      "sha256": "617746e553a9e2da49bfbd4eef0dfc3094758a39b869314e4173ac36605cde22",
+      "bytes": 739891
+    },
+    {
+      "file": "NIST.SP.800-61r3.pdf",
+      "title": "Incident Response Recommendations and Considerations for Cybersecurity Risk Management (SP 800-61r3)",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-61r3.pdf",
+      "sha256": "e5593d6bb85daecec7e8d9549400c7b3473bcc3f06e469c82218073afa7fba2d",
+      "bytes": 1040566
+    },
+    {
+      "file": "NIST.SP.800-63B-4.pdf",
+      "title": "Digital Identity Guidelines: Authentication and Authenticator Management (SP 800-63B-4)",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63B-4.pdf",
+      "sha256": "d9ab89576b5ae2cfb3ba37781110788dea27a85a5079496dbfc1a79834670afd",
+      "bytes": 993734
+    }
+  ]
+}

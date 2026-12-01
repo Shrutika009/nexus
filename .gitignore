@@ -28,3 +28,6 @@ Thumbs.db
 
 # benchmark corpus (regenerate with scripts/make_corpus.py)
 .corpus/
+
+# eval source PDFs (downloaded on demand, sha256-pinned)
+.cache/
