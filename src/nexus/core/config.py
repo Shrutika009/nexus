@@ -8,9 +8,9 @@ logs or reprs.
 
 from enum import StrEnum
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,11 +44,66 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=10, ge=0)
     readiness_timeout_s: float = Field(default=2.0, gt=0)
 
+    # --- object storage (S3 API: SeaweedFS locally, S3 in prod) ----------
+    s3_endpoint_url: str | None = Field(
+        default=None, description="Unset for AWS S3; set for SeaweedFS/MinIO/etc."
+    )
+    s3_region: str = "us-east-1"
+    s3_bucket: str = "nexus-documents"
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+    s3_create_bucket: bool = Field(
+        default=False, description="Create the bucket on startup (local dev only)."
+    )
+
+    # --- upload ------------------------------------------------------------
+    max_upload_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
+    max_pdf_pages: int = Field(default=2000, ge=1)
+
+    # --- ingestion worker --------------------------------------------------
+    ingest_queue_name: str = "nexus:ingest"
+    worker_concurrency: int = Field(default=4, ge=1)
+    ingest_max_tries: int = Field(default=5, ge=1)
+    ingest_job_timeout_s: int = Field(default=900, ge=10)
+    ingest_retry_base_s: float = Field(default=5.0, gt=0)
+    ingest_retry_max_s: float = Field(default=300.0, gt=0)
+    reconcile_pending_after_s: int = Field(
+        default=120,
+        ge=1,
+        description="A document pending this long with no queued job is re-enqueued.",
+    )
+
+    # --- chunking (see docs/adr/0005-chunking-strategy.md) --------------------
+    chunk_max_tokens: int = Field(default=700, ge=50)
+    chunk_target_tokens: int = Field(default=550, ge=25)
+    chunk_overlap_tokens: int = Field(default=80, ge=0)
+    chunk_min_section_tokens: int = Field(default=150, ge=0)
+
     # --- models (swappable; see docs/adr/0004-llm-and-embedding-models.md) --
     ollama_base_url: str = "http://localhost:11434"
     llm_model: str = "llama3.1:8b"
+    embedding_provider: Literal["ollama", "fake"] = "ollama"
     embedding_model: str = "nomic-embed-text"
     embedding_dim: int = Field(default=768, ge=1)
+    embedding_batch_size: int = Field(default=32, ge=1)
+    # nomic-embed-text is trained with task prefixes; other models want "".
+    embedding_document_prefix: str = "search_document: "
+    embedding_query_prefix: str = "search_query: "
+    embedding_timeout_s: float = Field(default=120.0, gt=0)
+    fake_embedding_delay_s: float = Field(
+        default=0.0, ge=0, description="Test-only: slow down the fake embedder (crash testing)."
+    )
+
+    @model_validator(mode="after")
+    def _check_chunking(self) -> Self:
+        if not (self.chunk_overlap_tokens < self.chunk_target_tokens <= self.chunk_max_tokens):
+            raise ValueError("need chunk_overlap_tokens < chunk_target_tokens <= chunk_max_tokens")
+        return self
+
+    @property
+    def dev_org_header_enabled(self) -> bool:
+        """Until real auth lands (Phase 4), the org comes from a header in local/test only."""
+        return self.env in (Environment.LOCAL, Environment.TEST)
 
     @field_validator("log_level", mode="before")
     @classmethod
