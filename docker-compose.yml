@@ -57,7 +57,7 @@ services:
       retries: 30
 
   ollama:
-    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-0.40.19}
     ports: ["127.0.0.1:${OLLAMA_HOST_PORT:-11434}:11434"]
     volumes: [ollama:/root/.ollama]
     healthcheck:
@@ -69,7 +69,7 @@ services:
   # One-shot: pull the (small) embedding model so ingestion works after `make up`.
   # The LLM is large and only needed from Phase 3: `make pull-models`.
   ollama-pull:
-    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-0.40.19}
     entrypoint: ["ollama", "pull", "${NEXUS_EMBEDDING_MODEL:-nomic-embed-text}"]
     environment:
       OLLAMA_HOST: http://ollama:11434

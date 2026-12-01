@@ -75,6 +75,55 @@ jobs:
         run: uv run alembic upgrade head && uv run alembic downgrade base && uv run alembic upgrade head
       - run: uv run pytest -m integration
 
+  retrieval-eval:
+    name: Retrieval eval (golden set, real embeddings)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: nexus
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nexus" --health-interval 5s --health-retries 20
+      ollama:
+        image: ollama/ollama:0.40.19 # pinned: the gate compares against fixed numbers
+        ports: ["11434:11434"]
+    env:
+      NEXUS_ENV: test
+      NEXUS_DATABASE_URL: postgresql+asyncpg://nexus:ci-only@localhost:5432/nexus
+      NEXUS_REDIS_URL: redis://localhost:6379/0 # required setting; the eval never connects
+      NEXUS_OLLAMA_BASE_URL: http://localhost:11434
+      NEXUS_EMBEDDING_PROVIDER: ollama
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - name: Pull embedding model
+        run: |
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/tags >/dev/null && break; sleep 2; done
+          curl -sf http://localhost:11434/api/pull -d '{"model": "nomic-embed-text"}' | tail -1
+      - name: Cache source PDFs (sha256-pinned in eval/golden/sources.json)
+        uses: actions/cache@v4
+        with:
+          path: .cache/golden
+          key: golden-${{ hashFiles('eval/golden/sources.json') }}
+      - run: uv run alembic upgrade head
+      - name: Evaluate and compare with the committed baseline
+        run: uv run nexus-eval --check --out eval/results/ci.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrieval-eval
+          path: eval/results/ci.*
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest
