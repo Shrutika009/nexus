@@ -1,0 +1,66 @@
+"""FastAPI application factory.
+
+Run with ``uvicorn --factory nexus.main:create_app`` so settings are read at
+startup, not at import time.
+"""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from redis.asyncio import Redis
+from sqlalchemy import text
+
+from nexus import __version__
+from nexus.api import health
+from nexus.core.config import Settings, get_settings
+from nexus.core.logging import configure_logging
+from nexus.core.middleware import RequestContextMiddleware
+from nexus.db.session import create_engine, create_sessionmaker
+
+log = logging.getLogger(__name__)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, json_output=settings.log_json)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Neither client connects here; connections open lazily on first use,
+        # so the app starts even if a dependency is down (and /ready reports it).
+        engine = create_engine(settings)
+        redis: Redis = Redis.from_url(settings.redis_url.get_secret_value())
+
+        async def check_db() -> None:
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+
+        async def check_redis() -> None:
+            await redis.ping()
+
+        app.state.engine = engine
+        app.state.sessionmaker = create_sessionmaker(engine)
+        app.state.redis = redis
+        # Tests may pre-populate this to avoid real dependencies.
+        if not hasattr(app.state, "readiness_checks"):
+            app.state.readiness_checks = {"database": check_db, "redis": check_redis}
+
+        log.info("startup", extra={"env": settings.env.value, "version": __version__})
+        try:
+            yield
+        finally:
+            await redis.aclose()
+            await engine.dispose()
+            log.info("shutdown")
+
+    app = FastAPI(
+        title="NEXUS",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(health.router)
+    return app
