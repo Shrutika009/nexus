@@ -1,0 +1,20 @@
+{"id": "u001", "style": "semantic", "question": "What was NIST's total appropriated budget for fiscal year 2024?"}
+{"id": "u002", "style": "lexical", "question": "What is the maximum contribution limit for a 401(k) plan this year?"}
+{"id": "u003", "style": "semantic", "question": "How many employees does Acme Corporation currently have in its Berlin office?"}
+{"id": "u004", "style": "lexical", "question": "What is the GDPR fine ceiling as a percentage of global annual turnover?"}
+{"id": "u005", "style": "semantic", "question": "Which cloud provider does this organisation use for production workloads?"}
+{"id": "u006", "style": "lexical", "question": "What is the ISO 27001 certification audit cycle length in months?"}
+{"id": "u007", "style": "semantic", "question": "How should a hospital triage patients during a mass casualty incident?"}
+{"id": "u008", "style": "lexical", "question": "What is the melting point of titanium in degrees Celsius?"}
+{"id": "u009", "style": "semantic", "question": "What notice period does our employment contract require for resignation?"}
+{"id": "u010", "style": "lexical", "question": "Which version of Kubernetes is required to run the ingestion workers?"}
+{"id": "u011", "style": "semantic", "question": "How much does a penetration test from an external vendor typically cost?"}
+{"id": "u012", "style": "lexical", "question": "What is the SLA uptime percentage promised to enterprise customers?"}
+{"id": "u013", "style": "semantic", "question": "Who is the current Secretary of Commerce?"}
+{"id": "u014", "style": "lexical", "question": "What is the default port number for the PostgreSQL wire protocol?"}
+{"id": "u015", "style": "semantic", "question": "Which regulators must be notified within 72 hours of a breach in Brazil?"}
+{"id": "u016", "style": "lexical", "question": "How many questions are in the SOC 2 Type II evidence request list?"}
+{"id": "u017", "style": "semantic", "question": "What is the recommended annual salary band for a senior security engineer?"}
+{"id": "u018", "style": "lexical", "question": "What is the block size of the SHA-512 hash function in bits?"}
+{"id": "u019", "style": "semantic", "question": "How do I reset my password in the company's internal HR portal?"}
+{"id": "u020", "style": "lexical", "question": "What is the expiry date of our TLS certificate for the public API?"}

@@ -13,6 +13,12 @@ from typing import Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# RFC 7518 §3.2: for HS256 the key should be at least as long as the hash output.
+MIN_JWT_SECRET_BYTES = 32
+# Deliberately not a secret: a fixed key so local development and tests need no
+# configuration. Rejected outside local/test by `Settings._check_auth`.
+LOCAL_DEV_SIGNING_KEY = "nexus-insecure-local-development-signing-key"
+
 
 class Environment(StrEnum):
     LOCAL = "local"
@@ -103,16 +109,96 @@ class Settings(BaseSettings):
     rrf_sparse_weight: float = Field(default=1.0, ge=0)
     hnsw_ef_search: int = Field(default=100, ge=1, le=1000)
 
+    # --- answering (see docs/adr/0008-generation-citations-streaming.md) ------
+    llm_provider: Literal["ollama", "fake"] = "ollama"
+    llm_temperature: float = Field(default=0.0, ge=0, le=2)
+    llm_max_tokens: int = Field(default=800, ge=1)
+    llm_timeout_s: float = Field(default=120.0, gt=0)
+    llm_num_ctx: int = Field(
+        default=8192, ge=512, description="Ollama context window; must fit prompt + answer."
+    )
+    answer_context_chunks: int = Field(
+        default=6, ge=1, le=20, description="How many retrieved chunks are offered as sources."
+    )
+    answer_context_chars: int = Field(
+        default=12_000, ge=500, description="Hard cap on the characters of source text in a prompt."
+    )
+    # The abstain gate; calibrated on the golden set by `nexus-eval-gen`.
+    answer_min_hits: int = Field(default=1, ge=1)
+    answer_min_similarity: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description=(
+            "Abstain when the nearest chunk's cosine similarity is below this. "
+            "Scale depends on the embedding model; 0 disables the gate."
+        ),
+    )
+    answer_require_citation: bool = Field(
+        default=True,
+        description="Replace an answer that cites nothing with an abstention.",
+    )
+
+    # --- auth (see docs/adr/0009-auth-and-rbac.md) -----------------------------
+    jwt_secret: SecretStr = Field(
+        default=SecretStr(""),
+        description="HS256 signing key for access tokens. Required outside local/test.",
+    )
+    jwt_issuer: str = "nexus"
+    access_token_ttl_s: int = Field(default=900, ge=60)
+    refresh_token_ttl_s: int = Field(default=30 * 24 * 3600, ge=300)
+    password_min_length: int = Field(default=12, ge=8)
+    # Argon2id, OWASP's second recommended configuration (19 MiB, t=2, p=1).
+    argon2_time_cost: int = Field(default=2, ge=1)
+    argon2_memory_cost_kib: int = Field(default=19 * 1024, ge=8 * 1024)
+    argon2_parallelism: int = Field(default=1, ge=1)
+    db_app_role: str = Field(
+        default="nexus_app",
+        description=(
+            "Non-superuser role each API request switches into, so Postgres row-level "
+            "security applies even when the connection owns the tables. Empty disables it."
+        ),
+    )
+    dev_org_header: bool = Field(
+        default=False,
+        description="local/test only: accept X-Org-ID instead of a token (no user, no roles).",
+    )
+
     @model_validator(mode="after")
     def _check_chunking(self) -> Self:
         if not (self.chunk_overlap_tokens < self.chunk_target_tokens <= self.chunk_max_tokens):
             raise ValueError("need chunk_overlap_tokens < chunk_target_tokens <= chunk_max_tokens")
         return self
 
+    @model_validator(mode="after")
+    def _check_auth(self) -> Self:
+        """Fail at startup, not at the first login, if signing isn't configured."""
+        secret = self.jwt_secret.get_secret_value()
+        if not secret:
+            if self.env not in (Environment.LOCAL, Environment.TEST):
+                raise ValueError("NEXUS_JWT_SECRET is required outside local/test")
+        elif len(secret.encode()) < MIN_JWT_SECRET_BYTES:
+            # RFC 7518 §3.2: an HMAC key shorter than the hash output weakens it.
+            raise ValueError(
+                f"NEXUS_JWT_SECRET must be at least {MIN_JWT_SECRET_BYTES} bytes "
+                "(generate one with `openssl rand -hex 32`)"
+            )
+        return self
+
     @property
     def dev_org_header_enabled(self) -> bool:
-        """Until real auth lands (Phase 4), the org comes from a header in local/test only."""
-        return self.env in (Environment.LOCAL, Environment.TEST)
+        """Escape hatch for local development: name the tenant in ``X-Org-ID`` with no
+        token, no user and no role. Never available outside local/test."""
+        return self.dev_org_header and self.env in (Environment.LOCAL, Environment.TEST)
+
+    @property
+    def signing_key(self) -> str:
+        """The signing key, with a fixed local/test fallback so tests need no secret.
+
+        The fallback is long enough for HS256 but is published in this file, so
+        ``_check_auth`` refuses to let it be used outside local/test.
+        """
+        return self.jwt_secret.get_secret_value() or LOCAL_DEV_SIGNING_KEY
 
     @field_validator("log_level", mode="before")
     @classmethod

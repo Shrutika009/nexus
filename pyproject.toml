@@ -23,12 +23,16 @@ dependencies = [
   "arq>=0.26",
   "aioboto3>=13",
   "pymupdf>=1.25",
+  "pyjwt>=2.10",
+  "argon2-cffi>=23.1",
+  "email-validator>=2.2",
 ]
 
 [project.scripts]
 nexus-worker = "nexus.worker:main"
 nexus-admin = "nexus.cli:main"
 nexus-eval = "nexus.eval.run:main"
+nexus-eval-gen = "nexus.eval.generation:main"
 
 [project.optional-dependencies]
 dev = [
@@ -67,7 +71,7 @@ ignore = ["PLR0913"]
 "src/nexus/devtools/**" = ["S311", "PLR2004"]
 "src/nexus/eval/**" = ["S311"]  # bootstrap resampling, not crypto
 "scripts/**" = ["S311", "T201", "PLR2004"]
-"migrations/**" = ["N999"]
+"migrations/**" = ["N999", "S608"]  # DDL can't be parameterised; values are module constants
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

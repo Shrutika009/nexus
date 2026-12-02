@@ -11,6 +11,9 @@ decision, the alternatives and the consequences, so a reviewer can see *why* and
 | [0004](0004-llm-and-embedding-models.md) | Models are configuration; Ollama serves both | Accepted (defaults provisional) |
 | [0005](0005-chunking-strategy.md) | Structure-aware chunking, ~500–800 tokens | Implemented; parameters validated in Phase 2 |
 | [0006](0006-ingestion-pipeline.md) | Ingestion: at-least-once jobs over a Postgres source of truth | Accepted |
+| [0007](0007-hybrid-retrieval-and-evaluation.md) | Hybrid retrieval (RRF) and how it is evaluated | Accepted |
+| [0008](0008-generation-citations-streaming.md) | Grounded generation: citation checking, abstention, SSE | Accepted |
+| [0009](0009-auth-and-rbac.md) | JWT auth, three roles, and making row-level security apply | Accepted |
 
 New ADR: copy the newest file, bump the number, keep it under a page.
 An accepted ADR is never edited to change its decision; write a new one that supersedes it.

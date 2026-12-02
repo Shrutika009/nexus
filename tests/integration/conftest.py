@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from nexus.core.config import Settings, get_settings
 from nexus.db.models import Organization
 from nexus.db.session import create_engine, create_sessionmaker
+from nexus.generation.provider import FakeLLM
 from nexus.ingest.embedder import FakeEmbedder
 from nexus.ingest.pipeline import IngestContext
 from nexus.ingest.queue import RecordingQueue
@@ -37,6 +38,12 @@ def settings() -> Settings:
             "max_upload_bytes": 5 * 1024 * 1024,
             "reconcile_pending_after_s": 60,
             "ingest_max_tries": 3,
+            # Tenant resolution has its own suite (test_auth.py); the rest of
+            # the integration tests name their org directly.
+            "dev_org_header": True,
+            # Fake embeddings are random directions, so cosine similarity
+            # carries no meaning: the confidence gate has nothing to work with.
+            "answer_min_similarity": 0.0,
         }
     )
 
@@ -99,10 +106,19 @@ def new_org(sessionmaker: async_sessionmaker[AsyncSession]) -> NewOrg:
 
 
 @pytest.fixture
-async def app(settings: Settings, store: S3ObjectStore, queue: RecordingQueue) -> FastAPI:
+def llm() -> FakeLLM:
+    """A scripted model: these tests check plumbing and isolation, not answer quality."""
+    return FakeLLM(["The codeword appears in the handbook [1]."])
+
+
+@pytest.fixture
+async def app(
+    settings: Settings, store: S3ObjectStore, queue: RecordingQueue, llm: FakeLLM
+) -> FastAPI:
     app = create_app(settings)
     app.state.store = store
     app.state.queue = queue
+    app.state.llm = llm
     return app
 
 

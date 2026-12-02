@@ -74,6 +74,12 @@ class SearchResult:
     mode: Mode
     degraded: str | None = None
     timings_ms: dict[str, float] = field(default_factory=dict)
+    top_similarity: float | None = None
+    """Cosine similarity of the nearest chunk, or ``None`` if dense search did not run.
+
+    Unlike the fused RRF score this is comparable across queries, which is what
+    makes it usable as a confidence signal (:mod:`nexus.generation.answer`).
+    """
 
 
 def _doc_filter(document_ids: Sequence[uuid.UUID] | None) -> str:
@@ -284,4 +290,10 @@ async def search(
         )
     hits = await load_hits(session, org_id, ranked[:k])
     timings["total"] = round((time.perf_counter() - t0) * 1000, 1)
-    return SearchResult(hits=hits, mode=mode, degraded=degraded, timings_ms=timings)
+    return SearchResult(
+        hits=hits,
+        mode=mode,
+        degraded=degraded,
+        timings_ms=timings,
+        top_similarity=dense[0].score if dense else None,
+    )

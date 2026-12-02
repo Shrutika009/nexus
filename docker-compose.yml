@@ -18,6 +18,17 @@ x-app-env: &app-env
   NEXUS_WORKER_CONCURRENCY: ${NEXUS_WORKER_CONCURRENCY:-4}
   NEXUS_INGEST_JOB_TIMEOUT_S: ${NEXUS_INGEST_JOB_TIMEOUT_S:-900}
   NEXUS_FAKE_EMBEDDING_DELAY_S: ${NEXUS_FAKE_EMBEDDING_DELAY_S:-0}
+  NEXUS_LLM_PROVIDER: ${NEXUS_LLM_PROVIDER:-ollama}
+  # Answering (docs/adr/0008-generation-citations-streaming.md)
+  NEXUS_ANSWER_MIN_SIMILARITY: ${NEXUS_ANSWER_MIN_SIMILARITY:-0.5}
+  NEXUS_ANSWER_CONTEXT_CHUNKS: ${NEXUS_ANSWER_CONTEXT_CHUNKS:-6}
+  # Auth (docs/adr/0009-auth-and-rbac.md). NEXUS_ENV is `local` here, so an unset
+  # secret falls back to a published development key; any other env refuses to start.
+  NEXUS_JWT_SECRET: ${NEXUS_JWT_SECRET:-}
+  # The role each request switches into so row-level security applies. Created by
+  # migration 0004, which runs as the owner in the `migrate` service.
+  NEXUS_DB_APP_ROLE: ${NEXUS_DB_APP_ROLE:-nexus_app}
+  NEXUS_DEV_ORG_HEADER: ${NEXUS_DEV_ORG_HEADER:-false}
 
 services:
   postgres:

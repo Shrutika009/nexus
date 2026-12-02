@@ -13,7 +13,8 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from nexus.api.deps import OrgId, QueueDep, SessionDep, SettingsDep, StoreDep
+from nexus.api.deps import AnyRole, MemberOrAbove, QueueDep, SessionDep, SettingsDep, StoreDep
+from nexus.auth import audit
 from nexus.core.logging import request_id_ctx
 from nexus.db.models import Chunk, Document, DocumentStatus
 from nexus.ingest.pipeline import enqueue_safely, requeue
@@ -125,7 +126,7 @@ async def upload_document(
     *,
     request: Request,
     response: Response,
-    org_id: OrgId,
+    caller: MemberOrAbove,
     session: SessionDep,
     store: StoreDep,
     queue: QueueDep,
@@ -138,6 +139,7 @@ async def upload_document(
     buffered whole in memory. Returns 202 and queues ingestion, or 200 with the
     existing document if this org already uploaded identical bytes.
     """
+    org_id = caller.org_id
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type != PDF:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"Content-Type must be {PDF}")
@@ -214,6 +216,18 @@ async def upload_document(
         return DocumentOut.model_validate(dup)
 
     await session.refresh(doc)
+    await audit.record(
+        session,
+        org_id=org_id,
+        action=audit.Action.DOCUMENT_UPLOADED,
+        actor_user_id=caller.user_id,
+        actor_email=caller.email,
+        resource_type="document",
+        resource_id=str(doc.id),
+        request=request,
+        detail={"filename": doc.filename, "size_bytes": put.size, "sha256": put.sha256},
+    )
+    await session.commit()
     job_id = doc.job_id or new_job_id(doc.id)
     await enqueue_safely(queue, doc.id, job_id, request_id=request_id_ctx.get())
     response.headers["Location"] = f"/v1/documents/{doc.id}"
@@ -226,13 +240,13 @@ async def upload_document(
 
 @router.get("")
 async def list_documents(
-    org_id: OrgId,
+    caller: AnyRole,
     session: SessionDep,
     status_: Annotated[DocumentStatus | None, Query(alias="status")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DocumentList:
-    where: list[Any] = [Document.org_id == org_id]
+    where: list[Any] = [Document.org_id == caller.org_id]
     if status_ is not None:
         where.append(Document.status == status_)
     total = await session.scalar(select(func.count()).select_from(Document).where(*where)) or 0
@@ -247,22 +261,22 @@ async def list_documents(
 
 
 @router.get("/{document_id}")
-async def get_document(document_id: uuid.UUID, org_id: OrgId, session: SessionDep) -> DocumentOut:
-    return DocumentOut.model_validate(await _get_owned(session, org_id, document_id))
+async def get_document(document_id: uuid.UUID, caller: AnyRole, session: SessionDep) -> DocumentOut:
+    return DocumentOut.model_validate(await _get_owned(session, caller.org_id, document_id))
 
 
 @router.get("/{document_id}/chunks")
 async def list_chunks(
     document_id: uuid.UUID,
-    org_id: OrgId,
+    caller: AnyRole,
     session: SessionDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ChunkOut]:
-    await _get_owned(session, org_id, document_id)
+    await _get_owned(session, caller.org_id, document_id)
     rows = await session.scalars(
         select(Chunk)
-        .where(Chunk.document_id == document_id, Chunk.org_id == org_id)
+        .where(Chunk.document_id == document_id, Chunk.org_id == caller.org_id)
         .order_by(Chunk.ordinal)
         .limit(limit)
         .offset(offset)
@@ -272,10 +286,10 @@ async def list_chunks(
 
 @router.post("/{document_id}/retry", status_code=status.HTTP_202_ACCEPTED)
 async def retry_document(
-    document_id: uuid.UUID, org_id: OrgId, session: SessionDep, queue: QueueDep
+    document_id: uuid.UUID, caller: MemberOrAbove, session: SessionDep, queue: QueueDep
 ) -> DocumentOut:
     """Move a failed (dead-lettered) document back into the queue."""
-    doc = await _get_owned(session, org_id, document_id)
+    doc = await _get_owned(session, caller.org_id, document_id)
     if doc.status != DocumentStatus.FAILED:
         raise HTTPException(status.HTTP_409_CONFLICT, f"document is {doc.status}, not failed")
     await requeue(session, queue, doc, request_id=request_id_ctx.get())

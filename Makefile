@@ -13,7 +13,7 @@ help: ## List targets
 	cp .env.example .env
 
 # ---------------------------------------------------------------- stack
-.PHONY: up down logs ps pull-models org bench
+.PHONY: up down logs ps pull-models org user bench
 up: .env ## Build and start the stack: API on :8000, worker, Postgres, Redis, storage, Ollama
 	docker compose up -d --build --wait api worker
 
@@ -29,8 +29,13 @@ ps: ## Show service status
 pull-models: ## Download the LLM (large; needed from Phase 3). The embedding model is pulled by `make up`.
 	docker compose exec ollama ollama pull $(or $(NEXUS_LLM_MODEL),llama3.1:8b)
 
-org: ## Create an organization: make org name="Acme"
-	docker compose exec api nexus-admin org create "$(name)"
+org: ## Create an organization: make org name="Acme" [admin=ada@acme.example]
+	docker compose exec api nexus-admin org create "$(name)" \
+	  $(if $(admin),--admin-email "$(admin)",)
+
+user: ## Add a user: make user org=<org-id> email=a@b.c [role=admin|member|viewer]
+	docker compose exec api nexus-admin user create "$(org)" "$(email)" \
+	  $(if $(role),--role "$(role)",)
 
 bench: ## Ingestion benchmark: make bench org=<org-id> [corpus=.corpus]
 	python scripts/make_corpus.py --out $(or $(corpus),.corpus)
@@ -55,12 +60,18 @@ revision: ## New migration: make revision m="add documents"
 	alembic revision --autogenerate -m "$(m)"
 
 # ---------------------------------------------------------------- quality
-.PHONY: eval eval-baseline
+.PHONY: eval eval-baseline eval-gen eval-gen-baseline
 eval: ## Retrieval eval on the golden set (real embeddings; needs the stack up)
 	nexus-eval --check
 
 eval-baseline: ## Accept the current eval numbers as the CI baseline (commit eval/baseline.json)
 	nexus-eval --write-baseline
+
+eval-gen: ## Generation eval: faithfulness, citations, abstention (needs `make pull-models`)
+	nexus-eval-gen $(if $(limit),--limit $(limit),)
+
+eval-gen-baseline: ## Accept the current generation numbers as the baseline
+	nexus-eval-gen --write-baseline
 
 .PHONY: lint fmt typecheck test test-integration check
 lint: ## Lint and format-check
@@ -78,6 +89,7 @@ test: ## Unit tests
 	pytest --cov --cov-report=term-missing
 
 test-integration: ## Tests against real Postgres/Redis (run `make up` first)
+	alembic upgrade head   # RLS policies and the nexus_app role live in migration 0004
 	pytest -m integration
 
 check: lint typecheck test ## Everything CI runs, minus Docker

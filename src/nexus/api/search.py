@@ -6,16 +6,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from nexus.api.deps import OrgId, SessionDep, SettingsDep
+from nexus.api.deps import AnyRole, SessionDep, SettingsDep, get_embedder
+from nexus.auth import audit
 from nexus.ingest.embedder import Embedder, EmbeddingConfigError, EmbeddingError
 from nexus.retrieval.search import Mode, SearchConfig, search
 
 router = APIRouter(prefix="/v1", tags=["search"])
-
-
-def get_embedder(request: Request) -> Embedder:
-    embedder: Embedder = request.app.state.embedder
-    return embedder
 
 
 class SearchRequest(BaseModel):
@@ -51,8 +47,10 @@ class SearchResponse(BaseModel):
 
 @router.post("/search")
 async def search_chunks(
+    *,
     body: SearchRequest,
-    org_id: OrgId,
+    request: Request,
+    caller: AnyRole,
     session: SessionDep,
     settings: SettingsDep,
     embedder: Annotated[Embedder, Depends(get_embedder)],
@@ -64,11 +62,21 @@ async def search_chunks(
         sparse_weight=settings.rrf_sparse_weight,
         ef_search=settings.hnsw_ef_search,
     )
+    await audit.record(
+        session,
+        org_id=caller.org_id,
+        action=audit.Action.SEARCH,
+        actor_user_id=caller.user_id,
+        actor_email=caller.email,
+        request=request,
+        detail={"query": body.query[:200], "mode": body.mode.value, "k": body.k},
+    )
+    await session.commit()
     try:
         result = await search(
             session,
             embedder,
-            org_id,
+            caller.org_id,
             body.query,
             k=body.k,
             mode=body.mode,

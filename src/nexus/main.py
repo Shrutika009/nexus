@@ -13,11 +13,12 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from nexus import __version__
-from nexus.api import documents, health, search
+from nexus.api import admin, answers, auth, documents, health, search
 from nexus.core.config import Settings, get_settings
 from nexus.core.logging import configure_logging
 from nexus.core.middleware import RequestContextMiddleware
 from nexus.db.session import create_engine, create_sessionmaker
+from nexus.generation.provider import open_llm
 from nexus.ingest.embedder import open_embedder
 from nexus.ingest.queue import ArqIngestQueue
 from nexus.storage import S3ObjectStore
@@ -54,6 +55,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # Resolved lazily: the API starts (and keyword search works) even if
                 # the embedding service is down.
                 app.state.embedder = await open_embedder(settings, stack)
+            if not hasattr(app.state, "llm"):
+                # Same deal: nothing connects here, so the API serves search
+                # and uploads even when the LLM is down.
+                app.state.llm = await open_llm(settings, stack)
 
             async def check_db() -> None:
                 async with engine.connect() as conn:
@@ -66,7 +71,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await app.state.store.check()
 
             app.state.engine = engine
-            app.state.sessionmaker = create_sessionmaker(engine)
+            if not hasattr(app.state, "sessionmaker"):
+                app.state.sessionmaker = create_sessionmaker(engine)
             app.state.redis = redis
             if not hasattr(app.state, "readiness_checks"):
                 app.state.readiness_checks = {
@@ -83,6 +89,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(admin.router)
     app.include_router(documents.router)
     app.include_router(search.router)
+    app.include_router(answers.router)
     return app

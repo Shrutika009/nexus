@@ -1,8 +1,16 @@
 """ORM models.
 
 Every tenant-owned table carries ``org_id`` (docs/adr/0003-tenant-isolation.md).
-Row-level security policies are added with auth in Phase 4; until then the
-application layer filters on ``org_id`` in every query.
+Migration 0004 puts a row-level-security policy on each table holding tenant
+content -- ``documents``, ``document_pages``, ``chunks`` -- and on
+``audit_events``, keyed on the ``nexus.org_id`` setting that
+:mod:`nexus.db.tenant` binds per request. The application also filters on
+``org_id`` in every query: either layer alone would be enough, which is the point.
+
+``users`` and ``refresh_tokens`` are the exception. Authentication must find an
+account before any tenant is known, so there is nothing to bind the session to
+yet; under RLS those lookups would return no rows. They are scoped in the
+application instead, and the migration spells out the reasoning.
 """
 
 import uuid
@@ -14,6 +22,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     ARRAY,
     BigInteger,
+    Boolean,
     CheckConstraint,
     Computed,
     DateTime,
@@ -169,3 +178,109 @@ class Chunk(Base):
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
     embedding_model: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = _now_col()
+
+
+class Role(StrEnum):
+    """Roles are ordered: an admin can do anything a member can, and so on
+    (docs/permissions.md). ``rank`` makes "at least this role" a comparison."""
+
+    ADMIN = "admin"
+    MEMBER = "member"
+    VIEWER = "viewer"
+
+    @property
+    def rank(self) -> int:
+        return {Role.VIEWER: 0, Role.MEMBER: 1, Role.ADMIN: 2}[self]
+
+    def covers(self, needed: "Role") -> bool:
+        return self.rank >= needed.rank
+
+
+class User(Base):
+    """A person, belonging to exactly one organization.
+
+    One org per user keeps the token unambiguous: an access token names a user
+    *and* the tenant every query is then restricted to. Someone who belongs to
+    two companies has two accounts, which is also what the audit log expects.
+    """
+
+    __tablename__ = "users"
+    __table_args__ = (
+        # Email is unique globally, so login needs no tenant hint.
+        UniqueConstraint("email", name="uq_users_email"),
+        CheckConstraint("role IN ('admin','member','viewer')", name="role_valid"),
+        Index("ix_users_org_id_created_at", "org_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    created_at: Mapped[datetime] = _now_col()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RefreshToken(Base):
+    """A refresh token, stored only as a SHA-256 hash.
+
+    Rotation with reuse detection: redeeming a token marks it used and issues a
+    successor. A *second* redemption of the same token means the token leaked,
+    so the whole family (``family_id``) is revoked and the session ends.
+    """
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_refresh_tokens_token_hash"),
+        Index("ix_refresh_tokens_user_id", "user_id"),
+        Index("ix_refresh_tokens_family_id", "family_id"),
+        Index("ix_refresh_tokens_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    family_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _now_col()
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str | None] = mapped_column(String(100))
+
+
+class AuditEvent(Base):
+    """Append-only record of who did what.
+
+    Insert-only by construction: a trigger rejects UPDATE and DELETE, and the
+    application role has no privilege for either (migration 0004). There is no
+    ORM path that modifies a row, deliberately.
+    """
+
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        Index("ix_audit_events_org_id_at", "org_id", "at"),
+        Index("ix_audit_events_actor", "org_id", "actor_user_id", "at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    at: Mapped[datetime] = _now_col()
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    actor_email: Mapped[str | None] = mapped_column(String(320))
+    """Denormalised: the record must stay readable after the user is deleted."""
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_type: Mapped[str | None] = mapped_column(String(32))
+    resource_id: Mapped[str | None] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, server_default="success")
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    ip: Mapped[str | None] = mapped_column(String(45))
+    detail: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

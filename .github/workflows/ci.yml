@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The generation eval needs a real LLM, so it is not run per-PR (see below).
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, 04:17 UTC
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -123,6 +127,65 @@ jobs:
         with:
           name: retrieval-eval
           path: eval/results/ci.*
+
+  generation-eval:
+    name: Generation eval (faithfulness, citations)
+    # Answering 142 questions with an 8B model on a CPU runner takes hours, so
+    # this is not a per-PR gate: it runs weekly and on demand, on a subset with
+    # a small model. The per-PR gate is the retrieval eval above.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: nexus
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nexus" --health-interval 5s --health-retries 20
+      ollama:
+        image: ollama/ollama:0.40.19 # pinned: the gate compares against fixed numbers
+        ports: ["11434:11434"]
+    env:
+      NEXUS_ENV: test
+      NEXUS_DATABASE_URL: postgresql+asyncpg://nexus:ci-only@localhost:5432/nexus
+      NEXUS_REDIS_URL: redis://localhost:6379/0 # required setting; the eval never connects
+      NEXUS_OLLAMA_BASE_URL: http://localhost:11434
+      NEXUS_EMBEDDING_PROVIDER: ollama
+      NEXUS_LLM_PROVIDER: ollama
+      # Small enough to answer on a CPU runner. A published number must come
+      # from a local run with the configured model; this job catches regressions.
+      NEXUS_LLM_MODEL: llama3.2:1b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - name: Pull models
+        run: |
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/tags >/dev/null && break; sleep 2; done
+          curl -sf http://localhost:11434/api/pull -d '{"model": "nomic-embed-text"}' | tail -1
+          curl -sf http://localhost:11434/api/pull -d '{"model": "llama3.2:1b"}' | tail -1
+      - name: Cache source PDFs (sha256-pinned in eval/golden/sources.json)
+        uses: actions/cache@v4
+        with:
+          path: .cache/golden
+          key: golden-${{ hashFiles('eval/golden/sources.json') }}
+      - run: uv run alembic upgrade head
+      # --check gates once a baseline is committed with `make eval-gen-baseline`.
+      - name: Evaluate generation on a subset
+        run: uv run nexus-eval-gen --limit 24 --check --out eval/results/ci-generation.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generation-eval
+          path: eval/results/ci-generation.*
 
   docker:
     name: Docker build
