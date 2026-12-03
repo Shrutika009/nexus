@@ -178,9 +178,16 @@ jobs:
           path: .cache/golden
           key: golden-${{ hashFiles('eval/golden/sources.json') }}
       - run: uv run alembic upgrade head
-      # --check gates once a baseline is committed with `make eval-gen-baseline`.
+      # Gates only once eval/generation-baseline.json exists. Until then the run
+      # just measures: commit the uploaded ci-generation.json's meta+metrics as
+      # the baseline (same model, subset and runner as this job) to turn the gate on.
       - name: Evaluate generation on a subset
-        run: uv run nexus-eval-gen --limit 24 --check --out eval/results/ci-generation.json
+        run: |
+          check=""
+          if [ -f eval/generation-baseline.json ]; then check="--check"; else
+            echo "::warning::no eval/generation-baseline.json yet; measuring without a gate"
+          fi
+          uv run nexus-eval-gen --limit 24 $check --out eval/results/ci-generation.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

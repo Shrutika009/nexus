@@ -31,3 +31,6 @@ Thumbs.db
 
 # eval source PDFs (downloaded on demand, sha256-pinned)
 .cache/
+
+# eval run output (published copies live in docs/benchmarks/)
+eval/results/
