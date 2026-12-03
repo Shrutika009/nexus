@@ -1,14 +1,14 @@
 {
  "meta": {
-  "generated_at": "2026-12-01 17:01 UTC",
+  "generated_at": "2026-12-02 17:41 UTC",
   "questions": 122,
   "documents": 6,
   "embedding_model": "nomic-embed-text@0a109f422b47",
   "fingerprint": "75623ee500cc",
   "k": 10,
   "candidates": 50,
-  "rrf_k": 60,
-  "rrf_dense_weight": 1.0,
+  "rrf_k": 10,
+  "rrf_dense_weight": 0.25,
   "rrf_sparse_weight": 1.0
  },
  "modes": {
@@ -18,6 +18,18 @@
     "recall@10": 0.709,
     "mrr@10": 0.5318,
     "ndcg@10": 0.5574
+   },
+   "dev": {
+    "recall@5": 0.6402,
+    "recall@10": 0.697,
+    "mrr@10": 0.5616,
+    "ndcg@10": 0.5775
+   },
+   "test": {
+    "recall@5": 0.5545,
+    "recall@10": 0.7158,
+    "mrr@10": 0.515,
+    "ndcg@10": 0.5461
    },
    "by_style": {
     "lexical": {
@@ -47,6 +59,18 @@
     "mrr@10": 0.7179,
     "ndcg@10": 0.7296
    },
+   "dev": {
+    "recall@5": 0.7538,
+    "recall@10": 0.8106,
+    "mrr@10": 0.7277,
+    "ndcg@10": 0.7412
+   },
+   "test": {
+    "recall@5": 0.7756,
+    "recall@10": 0.8611,
+    "mrr@10": 0.7124,
+    "ndcg@10": 0.7231
+   },
    "by_style": {
     "lexical": {
      "recall@5": 0.8761,
@@ -68,40 +92,24 @@
     }
    }
   },
-  "hybrid": {
-   "overall": {
-    "recall@5": 0.748,
-    "recall@10": 0.847,
-    "mrr@10": 0.6438,
-    "ndcg@10": 0.6748
-   },
-   "by_style": {
-    "lexical": {
-     "recall@5": 0.7543,
-     "recall@10": 0.8248,
-     "mrr@10": 0.6333,
-     "ndcg@10": 0.6593
-    },
-    "mixed": {
-     "recall@5": 0.9286,
-     "recall@10": 0.9464,
-     "mrr@10": 0.8929,
-     "ndcg@10": 0.8813
-    },
-    "semantic": {
-     "recall@5": 0.6515,
-     "recall@10": 0.8121,
-     "mrr@10": 0.5245,
-     "ndcg@10": 0.5805
-    }
-   }
-  },
   "bm25": {
    "overall": {
     "recall@5": 0.8128,
     "recall@10": 0.8668,
     "mrr@10": 0.7337,
     "ndcg@10": 0.7512
+   },
+   "dev": {
+    "recall@5": 0.8068,
+    "recall@10": 0.8636,
+    "mrr@10": 0.7345,
+    "ndcg@10": 0.763
+   },
+   "test": {
+    "recall@5": 0.8162,
+    "recall@10": 0.8686,
+    "mrr@10": 0.7332,
+    "ndcg@10": 0.7445
    },
    "by_style": {
     "lexical": {
@@ -124,31 +132,123 @@
     }
    }
   },
-  "hybrid_bm25": {
+  "hybrid": {
    "overall": {
-    "recall@5": 0.7725,
-    "recall@10": 0.8347,
-    "mrr@10": 0.6433,
-    "ndcg@10": 0.6707
+    "recall@5": 0.7848,
+    "recall@10": 0.8914,
+    "mrr@10": 0.7353,
+    "ndcg@10": 0.7547
+   },
+   "dev": {
+    "recall@5": 0.7538,
+    "recall@10": 0.9015,
+    "mrr@10": 0.7387,
+    "ndcg@10": 0.7713
+   },
+   "test": {
+    "recall@5": 0.8024,
+    "recall@10": 0.8857,
+    "mrr@10": 0.7334,
+    "ndcg@10": 0.7454
    },
    "by_style": {
     "lexical": {
-     "recall@5": 0.7799,
-     "recall@10": 0.812,
-     "mrr@10": 0.6056,
-     "ndcg@10": 0.633
+     "recall@5": 0.8825,
+     "recall@10": 0.9722,
+     "mrr@10": 0.8485,
+     "ndcg@10": 0.8568
     },
     "mixed": {
-     "recall@5": 0.9286,
-     "recall@10": 0.9464,
-     "mrr@10": 0.9107,
-     "ndcg@10": 0.8883
+     "recall@5": 0.9762,
+     "recall@10": 1.0,
+     "mrr@10": 0.9375,
+     "ndcg@10": 0.9467
     },
     "semantic": {
-     "recall@5": 0.6879,
-     "recall@10": 0.7939,
-     "mrr@10": 0.534,
-     "ndcg@10": 0.5868
+     "recall@5": 0.6182,
+     "recall@10": 0.7788,
+     "mrr@10": 0.552,
+     "ndcg@10": 0.5846
+    }
+   }
+  },
+  "hybrid_bm25": {
+   "overall": {
+    "recall@5": 0.8313,
+    "recall@10": 0.8709,
+    "mrr@10": 0.7549,
+    "ndcg@10": 0.7655
+   },
+   "dev": {
+    "recall@5": 0.8295,
+    "recall@10": 0.8636,
+    "mrr@10": 0.7479,
+    "ndcg@10": 0.7707
+   },
+   "test": {
+    "recall@5": 0.8323,
+    "recall@10": 0.875,
+    "mrr@10": 0.7589,
+    "ndcg@10": 0.7626
+   },
+   "by_style": {
+    "lexical": {
+     "recall@5": 0.9423,
+     "recall@10": 0.9808,
+     "mrr@10": 0.865,
+     "ndcg@10": 0.8713
+    },
+    "mixed": {
+     "recall@5": 0.9702,
+     "recall@10": 1.0,
+     "mrr@10": 1.0,
+     "ndcg@10": 0.9838
+    },
+    "semantic": {
+     "recall@5": 0.6818,
+     "recall@10": 0.7273,
+     "mrr@10": 0.5522,
+     "ndcg@10": 0.5794
+    }
+   }
+  },
+  "hybrid_tuned": {
+   "overall": {
+    "recall@5": 0.7848,
+    "recall@10": 0.8914,
+    "mrr@10": 0.7353,
+    "ndcg@10": 0.7547
+   },
+   "dev": {
+    "recall@5": 0.7538,
+    "recall@10": 0.9015,
+    "mrr@10": 0.7387,
+    "ndcg@10": 0.7713
+   },
+   "test": {
+    "recall@5": 0.8024,
+    "recall@10": 0.8857,
+    "mrr@10": 0.7334,
+    "ndcg@10": 0.7454
+   },
+   "by_style": {
+    "lexical": {
+     "recall@5": 0.8825,
+     "recall@10": 0.9722,
+     "mrr@10": 0.8485,
+     "ndcg@10": 0.8568
+    },
+    "mixed": {
+     "recall@5": 0.9762,
+     "recall@10": 1.0,
+     "mrr@10": 0.9375,
+     "ndcg@10": 0.9467
+    },
+    "semantic": {
+     "recall@5": 0.6182,
+     "recall@10": 0.7788,
+     "mrr@10": 0.552,
+     "ndcg@10": 0.5846
     }
    }
   }

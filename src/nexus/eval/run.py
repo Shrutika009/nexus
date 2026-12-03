@@ -268,12 +268,16 @@ async def evaluate(
         )
         return asdict(cmp) | {"metric": ndcg, "questions": len(qs)}
 
+    # On test only: the configured parameters may themselves have been tuned on dev.
     comparisons = {
-        "all: hybrid (default) vs dense": compare("hybrid", "dense", questions),
-        "all: hybrid (default) vs sparse": compare("hybrid", "sparse", questions),
-        "test: hybrid (tuned on dev) vs dense": compare("hybrid_tuned", "dense", test),
-        "test: hybrid (tuned on dev) vs sparse": compare("hybrid_tuned", "sparse", test),
+        "test: hybrid vs dense": compare("hybrid", "dense", test),
+        "test: hybrid vs sparse": compare("hybrid", "sparse", test),
+        "test: hybrid vs bm25 (reference)": compare("hybrid", "bm25", test),
     }
+    if tuned != default:
+        comparisons["test: hybrid (re-tuned on dev) vs configured"] = compare(
+            "hybrid_tuned", "hybrid", test
+        )
     return {
         "modes": modes_out,
         "comparisons": comparisons,
@@ -305,8 +309,9 @@ def render_markdown(res: dict[str, Any]) -> str:
     names = {
         "sparse": "sparse (Postgres FTS)",
         "bm25": "bm25 (reference)",
-        "hybrid": "hybrid (default RRF)",
-        "hybrid_tuned": "hybrid (RRF tuned on dev)",
+        "hybrid": "**hybrid (configured RRF)**",
+        "hybrid_bm25": "hybrid over bm25 (reference)",
+        "hybrid_tuned": "hybrid (RRF re-tuned on dev)",
     }
     t = res["tuned"]
     lines = [
@@ -319,9 +324,15 @@ def render_markdown(res: dict[str, Any]) -> str:
         f"- Split by question id: {res['split']['dev']} dev / {res['split']['test']} test. "
         "Fusion parameters are tuned on dev only; **test is the held-out estimate**.",
         f"- Embedding model `{meta['embedding_model']}`; {meta['candidates']} candidates per "
-        f"retriever. Default RRF k={meta['rrf_k']}, weights {meta['rrf_dense_weight']:g}:"
-        f"{meta['rrf_sparse_weight']:g} (chosen a priori). Tuned on dev: k={t['rrf_k']}, "
-        f"dense:sparse {t['dense_weight']:g}:{t['sparse_weight']:g}.",
+        f"retriever. Configured RRF k={meta['rrf_k']}, dense:sparse "
+        f"{meta['rrf_dense_weight']:g}:{meta['rrf_sparse_weight']:g}; best on dev this run: "
+        f"k={t['rrf_k']}, {t['dense_weight']:g}:{t['sparse_weight']:g}"
+        + (
+            " (the same)."
+            if (t["rrf_k"], t["dense_weight"], t["sparse_weight"])
+            == (meta["rrf_k"], meta["rrf_dense_weight"], meta["rrf_sparse_weight"])
+            else " (differs: consider re-tuning)."
+        ),
         f"- Corpus fingerprint `{meta['fingerprint']}`; generated {meta['generated_at']}",
     ]
     for split, title in (("test", "Test split (held out)"), ("overall", "All questions")):

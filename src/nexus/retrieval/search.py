@@ -31,9 +31,10 @@ class Mode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SearchConfig:
+    # Mirrors the Settings defaults (docs/adr/0007-hybrid-retrieval-and-evaluation.md).
     candidates: int = 50
-    rrf_k: int = 60
-    dense_weight: float = 1.0
+    rrf_k: int = 10
+    dense_weight: float = 0.25
     sparse_weight: float = 1.0
     ef_search: int = 100
 

@@ -101,11 +101,13 @@ class Settings(BaseSettings):
     )
 
     # --- search (see docs/adr/0007-hybrid-retrieval-and-evaluation.md) ---------
-    # Defaults are fixed a priori (RRF k=60 from Cormack et al., 2009; equal
-    # weights), not tuned on the golden set; the eval reports a sensitivity sweep.
+    # RRF k and weights were chosen on the golden set's dev split only (nexus-eval
+    # sweeps k in {10,30,60,100} x five weight ratios); the held-out test split is
+    # the reported estimate. The textbook k=60, 1:1 scored 0.064 nDCG@10 lower on
+    # test. Re-tune with `nexus-eval` after changing the embedding model or chunking.
     search_candidates: int = Field(default=50, ge=1, le=500)
-    rrf_k: int = Field(default=60, ge=1)
-    rrf_dense_weight: float = Field(default=1.0, ge=0)
+    rrf_k: int = Field(default=10, ge=1)
+    rrf_dense_weight: float = Field(default=0.25, ge=0)
     rrf_sparse_weight: float = Field(default=1.0, ge=0)
     hnsw_ef_search: int = Field(default=100, ge=1, le=1000)
 
