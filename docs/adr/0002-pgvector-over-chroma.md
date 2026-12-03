@@ -16,7 +16,7 @@ The original design used Chroma for vectors and Postgres for everything else.
 Use a single PostgreSQL 16 instance with:
 
 - **pgvector** (`vector` column + HNSW index) for dense retrieval;
-- **built-in full-text search** (`tsvector` + GIN index, ranked with `ts_rank_cd`) for sparse retrieval.
+- **built-in full-text search** (`tsvector` + GIN index, ranked with length-normalised `ts_rank`) for sparse retrieval.
 
 The extension is enabled by migration `0001`.
 
@@ -33,7 +33,11 @@ The extension is enabled by migration `0001`.
 - **+** One transaction covers a chunk's text, vector and metadata: no orphaned vectors.
 - **+** Row-level security applies to vector and keyword search alike.
 - **+** One backup/restore procedure.
-- **−** Postgres full-text ranking is not exact BM25. Phase 2 measures whether this matters; if it
-  does, add a BM25 implementation (e.g. `pg_search`/ParadeDB) behind the same retriever interface.
+- **−** Postgres full-text ranking is not exact BM25. **Measured in Phase 2**
+  ([ADR 0007](0007-hybrid-retrieval-and-evaluation.md)): a reference BM25 over the same lexemes
+  scores +0.022 nDCG@10 as a keyword retriever, and hybrid over BM25 would score 0.763 vs 0.745
+  on the held-out split. Small enough not to justify a second search service; if it is ever
+  worth closing, add a BM25 index inside Postgres (e.g. `pg_search`/ParadeDB) behind the same
+  retriever interface.
 - **−** Vector search shares CPU and memory with the transactional workload. Revisit if p95
   retrieval latency or index size becomes a problem; the retriever interface keeps the swap local.

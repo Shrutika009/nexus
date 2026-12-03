@@ -308,30 +308,37 @@ unflattering, it is reported anyway — that is the point of measuring.
 ### Retrieval
 
 122 questions over six pinned NIST publications, labelled by evidence quote. Fusion parameters
-are chosen on a dev split and reported on a held-out test split; `nexus-eval` reproduces this and
-CI fails the build if a gated metric drops more than 0.03 ([ADR 0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md)).
+are chosen on a dev split (44 questions) and reported on the held-out test split (78); `nexus-eval`
+reproduces this and CI fails the build if a gated metric drops more than 0.03
+([full report](docs/benchmarks/retrieval.md), [ADR 0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md)).
 
-| Mode | Recall@10 | MRR@10 | nDCG@10 |
+| Mode (held-out test split) | Recall@10 | MRR@10 | nDCG@10 |
 |---|---|---|---|
-| dense (pgvector) | 0.709 | 0.532 | 0.557 |
-| sparse (Postgres FTS) | 0.843 | 0.718 | 0.730 |
-| **hybrid (RRF, default)** | **0.847** | 0.644 | 0.675 |
-| bm25 (reference implementation) | 0.867 | 0.734 | 0.751 |
+| dense (pgvector, `nomic-embed-text`) | 0.716 | 0.515 | 0.546 |
+| sparse (Postgres full-text) | 0.861 | 0.712 | 0.723 |
+| bm25 (reference implementation, not served) | 0.869 | 0.733 | 0.745 |
+| **hybrid (RRF k=10, dense:sparse 0.25:1)** | **0.886** | **0.733** | **0.745** |
 
-**Hybrid did not win outright, and the README says so.** It has the best recall@10, but keyword
-search ranks better (higher MRR/nDCG), and a true BM25 reference beats the Postgres full-text
-ranking the hybrid is built on. Where hybrid clearly pays off is semantic questions:
+Paired bootstrap on nDCG@10 (10,000 resamples):
 
-| nDCG@10 by question style | lexical | semantic |
-|---|---|---|
-| dense | 0.497 | 0.505 |
-| sparse | **0.851** | 0.554 |
-| hybrid | 0.659 | **0.581** |
+| Comparison | Δ nDCG@10 | 95% CI | Verdict |
+|---|---|---|---|
+| hybrid vs dense | +0.199 | [+0.100, +0.297] | real improvement |
+| hybrid vs keyword | +0.022 | [−0.005, +0.051] | better on every metric (17 wins, 9 losses), **not statistically significant** at this size |
 
-Recall@10 on semantic questions: hybrid **0.812** vs sparse 0.700 vs dense 0.697. The corpus is
-standards documents, where questions reuse the documents' own vocabulary, so it flatters keyword
-search more than real user questions would. The measured next step is cross-encoder reranking
-(Phase 9), not more parameter tuning.
+What that means, without spin:
+
+- Hybrid is the best served mode on every metric, and the only one that is good at both kinds
+  of question: on **semantic** questions it scores 0.585 nDCG@10 vs 0.554 for keyword search,
+  and on **lexical** questions it matches keyword search (0.857 vs 0.851).
+- The textbook RRF setting (k=60, equal weights) *lost* to keyword search (0.681 on test).
+  Tuning on dev fixed that; the sensitivity table in the report shows how much it matters.
+- A true BM25 would add about +0.02 over Postgres full-text ranking; `mxbai-embed-large` would
+  add about +0.03 to hybrid at 1.7x the CPU embedding cost
+  ([model comparison](docs/benchmarks/embedding-models.md), [ADR 0004](docs/adr/0004-llm-and-embedding-models.md)).
+- The questions were written by one person reading the passages, which favours keyword search;
+  real user questions are likely more semantic. A larger, independently written question set is
+  what would make the hybrid-vs-keyword difference conclusive.
 
 ### Ingestion
 
@@ -345,11 +352,11 @@ search more than real user questions would. The measured next step is cross-enco
 
 | Metric | Status |
 |---|---|
-| Generation: faithfulness, citation accuracy, abstention rates | Harness built (`make eval-gen`); **no numbers published yet.** Scoring 142 questions with an 8B model takes hours on CPU, so this needs a GPU or a long local run. The CI job runs weekly on a subset with a 1B model to catch regressions, not to produce the published figure. |
+| Generation: faithfulness, citation accuracy, abstention rates | Harness built (`make eval-gen`); **no numbers published yet.** Scoring 142 questions with an 8B model takes hours on CPU, so this needs a GPU or a long local run. The CI job runs weekly on a 24-question subset with a 1B model; it measures until a baseline from its own runner is committed (`eval/generation-baseline.json`), then gates. Neither replaces the published figure. Locally the 8B model needs more than Docker Desktop's default ~4 GB of memory. |
 | Query latency p50 / p95, time to first token | Measured per-run by the evals; no load test yet (Phase 6) |
 
 Retrieval latency per query on the eval corpus is reported by `nexus-eval`
-(`eval/results/golden.md`) as p50/p95 for query embedding, dense search and full-text search.
+([report](docs/benchmarks/retrieval.md)) as p50/p95 for query embedding, dense search and full-text search.
 
 ## Roadmap
 
@@ -359,7 +366,7 @@ Each phase ends with something that can be demoed, tested and measured.
 |---|---|---|---|
 | **0. Foundations** | Repo layout, ruff/mypy/pytest, pre-commit, CI, pydantic-settings config, `/health` + `/ready`, JSON logs + request IDs, async SQLAlchemy + Alembic, docker-compose, ADRs | Clean clone → `make up` works, CI green, health endpoints respond | ✅ Done |
 | **1. Ingestion** | Streaming upload to S3 with SHA-256 dedup; background workers with status `pending → parsing → embedding → ready/failed`; PyMuPDF parsing with page + offset; structure-aware chunking ([ADR 0005](docs/adr/0005-chunking-strategy.md)); batched, versioned embeddings; retries, dead-letter queue, idempotent re-runs | 500 mixed PDFs ingest with no data loss; throughput measured | ✅ Done ([results](docs/benchmarks/ingestion.md)) |
-| **2. Retrieval + evaluation** | Dense + full-text search, both tenant-filtered; Reciprocal Rank Fusion (configurable k, weights); 122-question golden set labelled by evidence quote; Recall@k, MRR, nDCG, paired bootstrap, dev/test split; eval gates CI ([ADR 0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md)) | Published table comparing hybrid, dense, sparse and a BM25 reference | ✅ Done ([results](#retrieval)) |
+| **2. Retrieval + evaluation** | Dense + full-text search, both tenant-filtered; Reciprocal Rank Fusion (configurable k, weights); 122-question golden set labelled by evidence quote; Recall@k, MRR, nDCG, paired bootstrap, dev/test split; eval gates CI ([ADR 0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md)) | Published table comparing hybrid, dense, sparse and a BM25 reference | ✅ Done ([results](docs/benchmarks/retrieval.md)): hybrid best on every metric; significant vs dense, not yet vs keyword |
 | **3. Generation + citations** | Provider interface (Ollama, swappable); numbered-citation prompt with post-generation verification; abstention on low confidence and on uncited answers; SSE streaming with cancellation and timeouts; faithfulness + citation eval harness; documents treated as untrusted ([ADR 0008](docs/adr/0008-generation-citations-streaming.md)) | Zero fabricated citations served (by construction, tested); faithfulness harness built but **numbers not yet published** | ⚠️ Code done, [eval not yet run](#not-yet-measured) |
 | **4. Multi-tenancy + auth** | HS256 access tokens + rotating refresh tokens with reuse detection; Argon2id passwords; admin/member/viewer in one dependency layer; Postgres RLS made effective via `SET LOCAL ROLE` + `org_id` on every query; append-only audit log ([ADR 0009](docs/adr/0009-auth-and-rbac.md)) | Cross-tenant suite passes (38 tests); [permission matrix](docs/permissions.md) documented | ✅ Done |
 | **5. Frontend** | React + TS + Vite + TanStack Query; upload with live status, library, streaming chat; citations open the PDF at the cited page; admin screens | Demo GIF | Next |

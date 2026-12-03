@@ -17,9 +17,16 @@ combination actually helps.
 
 **Fusion: Reciprocal Rank Fusion.** Score = Σ *w* / (*k* + rank), summed over the lists a chunk
 appears in. Ranks, not scores: cosine similarity and `ts_rank` are on incomparable scales, and
-normalising them introduces a free parameter per query. Defaults `k=60` and equal weights are
-taken from Cormack et al. (2009) and fixed **a priori**, not tuned to make the numbers look
-good. Ties break on chunk id, so results are deterministic.
+normalising them introduces a free parameter per query. Ties break on chunk id, so results are
+deterministic.
+
+**Fusion parameters: tuned on dev, reported on test.** The textbook setting (`k=60`, equal
+weights; Cormack et al., 2009) was the starting point. The eval sweeps `k` ∈ {10, 30, 60, 100}
+against five dense:sparse weight ratios on the dev split only, and the configured defaults are
+the dev optimum: **`k=10`, dense:sparse 0.25:1**. A low `k` lets a confident rank-1 hit dominate;
+the low dense weight lets dense search add chunks keyword search missed without displacing
+keyword search's strong hits. The same parameters also come out best on test (0.745 vs 0.681
+nDCG@10 for the textbook setting), but that is a check, not how they were chosen.
 
 **Sparse retriever: Postgres full-text search**, not a separate BM25 service. A natural-language
 question is turned into an OR of its stemmed lexemes (an AND matches almost nothing) and ranked
@@ -45,19 +52,36 @@ than 0.03 below `eval/baseline.json`.
 
 ## What the measurement actually showed
 
-Hybrid did **not** dominate, and the README reports it that way:
+Full report: [docs/benchmarks/retrieval.md](../benchmarks/retrieval.md). Held-out test split,
+78 questions:
 
-- On **semantic** questions hybrid is clearly best (recall@10 0.81 vs 0.70 for keyword alone):
-  this is the gain the dense retriever was added for.
-- On **lexical** questions fusion *hurts* relative to keyword search, because a strong keyword
-  hit at rank 1 is dragged down by a weak dense list.
-- Overall, reference BM25 scores highest on MRR and nDCG, which tells us the Postgres FTS
-  ranking — not the fusion — is the weaker link.
+| Mode | Recall@10 | MRR@10 | nDCG@10 |
+|---|---|---|---|
+| dense (pgvector, `nomic-embed-text`) | 0.716 | 0.515 | 0.546 |
+| sparse (Postgres FTS) | 0.861 | 0.712 | 0.723 |
+| bm25 (reference, not served) | 0.869 | 0.733 | 0.745 |
+| **hybrid (configured)** | **0.886** | **0.733** | **0.745** |
 
-The decision stands because the corpus is keyword-friendly (standards documents, where questions
-reuse the documents' own vocabulary) and real user questions skew more semantic. But the
-alternative is not dismissed: the numbers are published, and reranking (Phase 9) is the measured
-next step rather than more parameter tuning.
+- Hybrid beats **dense** by +0.199 nDCG@10, 95% CI [+0.100, +0.297]: a real difference.
+- Hybrid beats **keyword** by +0.022, CI [−0.005, +0.051], winning 17 questions and losing 9
+  (52 ties). Better on every metric, but 78 questions cannot rule out that the gain is noise.
+  The exit criterion "hybrid beats either method alone" is met on the point estimates and
+  only proven against dense.
+- The gain is where it was expected: on **semantic** questions hybrid scores 0.585 nDCG@10 vs
+  0.554 for keyword, while on **lexical** questions it now matches keyword (0.857 vs 0.851)
+  instead of losing to it as the textbook parameters did (0.659).
+- **Postgres FTS vs BM25** (ADR 0002's open question): BM25 is +0.022 nDCG@10 better as a
+  keyword retriever, and hybrid over BM25 would score 0.763 vs 0.745. That is the size of the
+  prize for a BM25 index inside Postgres; it does not justify a second search service.
+- **Embedding model** ([comparison](../benchmarks/embedding-models.md)): `mxbai-embed-large`
+  is a better dense retriever than `nomic-embed-text` (0.648 vs 0.546 test nDCG@10) and lifts
+  hybrid to 0.776, at 1.7x the CPU embedding time and 1024 dimensions. The default stays
+  `nomic-embed-text` for now ([0004](0004-llm-and-embedding-models.md)); switching is a
+  configuration change plus a re-embed and a re-tune.
+
+Limits on these numbers: one annotator wrote the questions while reading the passages, which
+favours keyword search; 122 questions detect large differences, not small ones; one domain
+(standards documents full of identifiers like `GV.RM-02`).
 
 ## Alternatives considered
 
@@ -70,9 +94,10 @@ next step rather than more parameter tuning.
 
 ## Consequences
 
-- Retrieval is split into candidate generation and fusion, so the eval can refuse the *same*
+- Retrieval is split into candidate generation and fusion, so the eval can reuse the *same*
   candidates under different settings without re-querying.
 - `search_candidates`, `rrf_k` and the weights are configuration; changing them changes a
-  published number, so the eval must be rerun.
+  published number, so the eval must be rerun. The report flags when the dev optimum no
+  longer matches the configured values (for example after a model or chunking change).
 - The eval needs a real embedding model, so it runs in its own CI job against a pinned Ollama
   image rather than in the fast unit-test job.
