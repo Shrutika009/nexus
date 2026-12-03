@@ -28,6 +28,13 @@ SET LOCAL ROLE nexus_app;                          -- a role with NOBYPASSRLS
 SELECT set_config('nexus.org_id', $1, true);       -- which tenant this transaction is
 ```
 
+Both statements are `LOCAL`, so they end with the transaction and cannot leak to the next
+request on a pooled connection. Requests routinely commit (an audit event, an upload) and then
+keep querying, though, and a `LOCAL` binding would silently end at that first commit, leaving
+the rest of the request on application filters alone. So the binding is stored on the session
+and re-applied by an `after_begin` hook at the start of every later transaction on it
+(`test_the_tenant_binding_survives_commit_and_rollback`).
+
 `nexus_app` is `NOLOGIN`: the API never connects as it, it only switches into it, so no second
 password or connection string is needed and the change is invisible to deployment. Tables are
 also marked `FORCE ROW LEVEL SECURITY`, so the owner is subject to the policies too.

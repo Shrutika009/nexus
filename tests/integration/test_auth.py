@@ -20,7 +20,7 @@ from nexus.auth.passwords import hash_password
 from nexus.auth.tokens import issue_access_token
 from nexus.core.config import Settings
 from nexus.db.models import Organization, Role, User
-from nexus.db.tenant import bind_tenant
+from nexus.db.tenant import bind_tenant, current_tenant
 from nexus.devtools.pdfgen import PdfWriter
 from nexus.ingest.pipeline import IngestContext, Outcome, ingest_document
 
@@ -544,6 +544,39 @@ async def test_row_level_security_hides_other_tenants_from_a_bound_session(
     assert set(docs) == {"travel.pdf"}
     assert chunks and chunks > 0
     assert others == 0
+
+
+async def test_the_tenant_binding_survives_commit_and_rollback(
+    client: httpx.AsyncClient,
+    ingest_ctx: IngestContext,
+    make_account: MakeAccount,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    """Endpoints commit an audit row and then keep querying on the same session.
+
+    The binding is SET LOCAL, so it would end with the first transaction; every
+    later transaction must be bound again, or RLS silently stops applying.
+    """
+    mine, theirs = await make_account(), await make_account()
+    await _upload(client, ingest_ctx, theirs, "payroll", "ZEPPELIN")
+    await _upload(client, ingest_ctx, mine, "travel", "MERIDIAN")
+
+    async def visible(s: AsyncSession) -> set[str]:
+        return set((await s.execute(text("SELECT filename FROM documents"))).scalars().all())
+
+    async with sessionmaker() as s:
+        await bind_tenant(s, mine.org_id, settings)
+        assert await visible(s) == {"travel.pdf"}
+        await s.commit()
+        assert await current_tenant(s) == mine.org_id
+        assert await s.scalar(text("SELECT current_user")) == settings.db_app_role
+        assert await visible(s) == {"travel.pdf"}
+        await s.rollback()
+        assert await visible(s) == {"travel.pdf"}
+
+    async with sessionmaker() as s:  # a fresh session from the pool is not bound
+        assert await current_tenant(s) is None
 
 
 async def test_an_unbound_session_sees_no_tenant_rows_at_all(

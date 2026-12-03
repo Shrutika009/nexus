@@ -17,8 +17,9 @@ Defence in depth, two independent layers:
    has a non-null `org_id`. Repository and retriever functions take `org_id` as a required
    argument; there is no code path that searches without it.
 2. **Database layer.** Postgres row-level security on those tables, keyed on a per-transaction
-   setting (`SET LOCAL app.current_org = ...`) that the request's DB session sets after auth. The
-   application connects as a role that is subject to RLS (not the table owner, not superuser).
+   setting (`nexus.org_id`, set with `SET LOCAL`) that the request's DB session sets after auth.
+   Each request switches into a role that is subject to RLS (not the table owner, not superuser).
+   Implemented in Phase 4; details in [ADR 0009](0009-auth-and-rbac.md).
 
 Isolation is verified by an automated test suite that tries to read, search and modify across
 tenants and must fail (Phase 4 exit criterion).

@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy.orm import Session
 
 from nexus.api import answers as answers_api
 from nexus.api.deps import Principal, get_llm, principal
@@ -33,6 +34,8 @@ class FakeSession:
     def __init__(self) -> None:
         self.statements: list[str] = []
         self.added: list[object] = []
+        # Never bound to an engine; holds the tenant binding and its event hook.
+        self.sync_session = Session()
 
     async def execute(self, statement: object, _params: object = None) -> None:
         self.statements.append(str(statement))
