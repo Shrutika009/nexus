@@ -9,11 +9,13 @@ grounded in those documents with citations to the exact page. The retrieval pipe
 chunking, hybrid search, fusion, citation checking) is implemented directly rather than wrapped
 from a framework, and every quality claim is backed by an evaluation you can rerun.
 
-> **Status: Phases 0–4 complete.** Documents can be uploaded, parsed, chunked and embedded;
+> **Status: Phases 0–5 built.** Two exit criteria are still open: Phase 3's answer-quality
+> numbers ([not yet measured](#not-yet-measured)) and Phase 5's demo GIF (the end-to-end test
+> it is recorded from passes; recording needs more memory than this dev machine's Docker has). Documents can be uploaded, parsed, chunked and embedded;
 > searched with tenant-scoped hybrid retrieval scored on a golden set; and answered with
-> verified citations over SSE. Auth is JWT with refresh-token rotation, three roles, Postgres
-> row-level security and an append-only audit log. A frontend is next (Phase 5).
-> See the [roadmap](#roadmap).
+> verified citations over SSE, in a web UI where each citation opens the PDF at the cited page.
+> Auth is JWT with refresh-token rotation, three roles, Postgres row-level security and an
+> append-only audit log. Observability is next (Phase 6). See the [roadmap](#roadmap).
 
 ## Design goals
 
@@ -33,6 +35,9 @@ from a framework, and every quality claim is backed by an evaluation you can rer
                  │  React UI / API users │
                  └──────────┬───────────┘
                             │ REST + SSE, bearer token (JWT)
+                 ┌──────────▼───────────┐
+                 │ nginx: web app + /v1  │  one origin, security headers
+                 └──────────┬───────────┘
                  ┌──────────▼───────────┐        ┌──────────────┐
                  │     FastAPI (API)     │──jobs─▶│ Redis queue  │
                  └───┬──────────────┬───┘        └──────┬───────┘
@@ -65,6 +70,7 @@ Why not Chroma: [ADR 0002](docs/adr/0002-pgvector-over-chroma.md).
 | LLM | Ollama, default `llama3.1:8b` | any Ollama tag via `NEXUS_LLM_MODEL` ([ADR 0004](docs/adr/0004-llm-and-embedding-models.md)) |
 | Streaming | Server-Sent Events | one-way stream; no protocol upgrade ([ADR 0008](docs/adr/0008-generation-citations-streaming.md)) |
 | Auth | PyJWT (HS256) + Argon2id | short access tokens, rotating refresh tokens ([ADR 0009](docs/adr/0009-auth-and-rbac.md)) |
+| Web UI | React 19, TypeScript, Vite, TanStack Query, pdf.js | served by nginx on the same origin as the API ([ADR 0010](docs/adr/0010-web-frontend.md)) |
 | Isolation | `org_id` filters + Postgres RLS | `SET LOCAL ROLE` so policies apply to the owner too ([ADR 0003](docs/adr/0003-tenant-isolation.md)) |
 | Embeddings | Ollama, default `nomic-embed-text` | chosen for local speed; versioned by digest so a change re-embeds only stale chunks |
 | Queue / cache | Redis, arq | at-least-once jobs; Postgres is the source of truth ([ADR 0006](docs/adr/0006-ingestion-pipeline.md)) |
@@ -72,7 +78,7 @@ Why not Chroma: [ADR 0002](docs/adr/0002-pgvector-over-chroma.md).
 | PDF parsing | PyMuPDF | AGPL-3.0, see [ADR 0006](docs/adr/0006-ingestion-pipeline.md#license-note-pymupdf-is-agpl-30) |
 | Dependencies | uv + `uv.lock` | reproducible installs in dev, CI and Docker |
 | Quality | ruff, mypy `--strict`, pytest, pre-commit, gitleaks | |
-| CI | GitHub Actions | lint, types, unit + integration tests, migrations up/down/up, Docker build |
+| CI | GitHub Actions | lint, types, unit + integration tests, migrations up/down/up, retrieval eval gate, web UI checks, Docker builds |
 
 ## Quick start
 
@@ -83,12 +89,14 @@ image (~3.4 GB) and the embedding model (~270 MB). On Windows, run from WSL or G
 ```bash
 git clone https://github.com/Shrutika009/nexus.git
 cd nexus
-make up            # creates .env, builds, migrates, starts API + worker + dependencies
+make up            # creates .env, builds, migrates, starts web UI + API + worker + dependencies
 
 curl localhost:8000/ready    # {"status":"ready","checks":{"database":"ok","redis":"ok","storage":"ok"}}
 
 # An organization and its first admin: an operator action, never an HTTP one.
 make org name="Acme" admin=ada@acme.example   # prints the org id; password goes to stderr
+
+# Then open http://localhost:8080 and sign in. Everything below is the same, over the API.
 
 TOKEN=$(curl -s localhost:8000/v1/auth/login \
   -H 'Content-Type: application/json' \
@@ -112,7 +120,8 @@ curl -N -X POST localhost:8000/v1/answers/stream -H "$AUTH" \
   -H 'Content-Type: application/json' -d '{"question":"What is the notice period?"}'
 ```
 
-Interactive API docs: http://localhost:8000/docs.
+Web UI: http://localhost:8080 (see [frontend/README.md](frontend/README.md)). Interactive API
+docs: http://localhost:8000/docs.
 
 > **The `X-Org-ID` header still exists** as a local-development shortcut — it names a tenant with
 > no user and no role. It is off by default (`NEXUS_DEV_ORG_HEADER=true` to enable) and impossible
@@ -135,6 +144,7 @@ Roles per endpoint are in [docs/permissions.md](docs/permissions.md).
 | `GET /v1/documents` | viewer | List the org's documents (`?status=`, `limit`, `offset`). |
 | `GET /v1/documents/{id}` | viewer | Status (`pending → parsing → embedding → ready/failed`), counts, error. |
 | `GET /v1/documents/{id}/chunks` | viewer | Chunks with page range, character offsets and heading path. |
+| `GET /v1/documents/{id}/file` | viewer | The original PDF, streamed inline (for the citation viewer). Audited. |
 | `POST /v1/documents/{id}/retry` | member | Re-queue a failed (dead-lettered) document. |
 | `POST /v1/search` | viewer | Hybrid, dense or keyword search within the org. |
 | `POST /v1/answers` | viewer | A cited answer, or an abstention. |
@@ -288,8 +298,9 @@ nexus/
 │   ├── core/             # config, JSON logging, request-ID middleware
 │   ├── db/               # models, engine/session, tenant binding (RLS)
 │   └── devtools/         # PDF generator for tests and the benchmark corpus
+├── frontend/             # React + TS web UI, nginx config, Playwright e2e (see its README)
 ├── migrations/           # Alembic (async): extensions, ingestion, search, auth + RLS
-├── scripts/              # make_corpus.py, bench_ingest.py, compare_embedders.py
+├── scripts/              # make_corpus.py, bench_ingest.py, compare_embedders.py, demo-gif.sh
 ├── eval/golden/          # pinned sources, 122 questions, 20 unanswerable questions
 ├── tests/                # unit tests; tests/integration needs real services
 ├── docs/adr/             # architecture decision records
@@ -297,7 +308,7 @@ nexus/
 ├── docs/permissions.md   # the role matrix
 ├── .github/workflows/    # CI
 ├── Dockerfile            # multi-stage, non-root, installs from uv.lock
-└── docker-compose.yml    # postgres, redis, storage, ollama, migrate, api, worker
+└── docker-compose.yml    # postgres, redis, storage, ollama, migrate, api, worker, web
 ```
 
 ## Results
@@ -369,8 +380,8 @@ Each phase ends with something that can be demoed, tested and measured.
 | **2. Retrieval + evaluation** | Dense + full-text search, both tenant-filtered; Reciprocal Rank Fusion (configurable k, weights); 122-question golden set labelled by evidence quote; Recall@k, MRR, nDCG, paired bootstrap, dev/test split; eval gates CI ([ADR 0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md)) | Published table comparing hybrid, dense, sparse and a BM25 reference | ✅ Done ([results](docs/benchmarks/retrieval.md)): hybrid best on every metric; significant vs dense, not yet vs keyword |
 | **3. Generation + citations** | Provider interface (Ollama, swappable); numbered-citation prompt with post-generation verification; abstention on low confidence and on uncited answers; SSE streaming with cancellation and timeouts; faithfulness + citation eval harness; documents treated as untrusted ([ADR 0008](docs/adr/0008-generation-citations-streaming.md)) | Zero fabricated citations served (by construction, tested); faithfulness harness built but **numbers not yet published** | ⚠️ Code done, [eval not yet run](#not-yet-measured) |
 | **4. Multi-tenancy + auth** | HS256 access tokens + rotating refresh tokens with reuse detection; Argon2id passwords; admin/member/viewer in one dependency layer; Postgres RLS made effective via `SET LOCAL ROLE` + `org_id` on every query; append-only audit log ([ADR 0009](docs/adr/0009-auth-and-rbac.md)) | Cross-tenant suite passes (38 tests); [permission matrix](docs/permissions.md) documented | ✅ Done |
-| **5. Frontend** | React + TS + Vite + TanStack Query; upload with live status, library, streaming chat; citations open the PDF at the cited page; admin screens | Demo GIF | Next |
-| **6. Observability + performance** | OpenTelemetry traces (API → retrieval → LLM); Prometheus + Grafana (per-stage p50/p95, queue depth, tokens/s); Redis caching; k6/Locust load tests → SLOs | Dashboard screenshot + load-test report in `docs/` | Planned |
+| **5. Frontend** | React + TS + Vite + TanStack Query; upload with live status, library, streaming chat; citations open the PDF at the cited page with the passage highlighted; admin screens for users and the audit log; nginx with CSP on one origin ([ADR 0010](docs/adr/0010-web-frontend.md)) | Demo GIF | ⚠️ Built; Playwright e2e passes against the real stack (sign in → upload → live status → streamed answer → cited page highlighted → audit log). GIF not yet recorded: `DEMO=1 npm run e2e` + `scripts/demo-gif.sh` |
+| **6. Observability + performance** | OpenTelemetry traces (API → retrieval → LLM); Prometheus + Grafana (per-stage p50/p95, queue depth, tokens/s); Redis caching; k6/Locust load tests → SLOs | Dashboard screenshot + load-test report in `docs/` | Next |
 | **7. Security hardening** | Per-user/org rate limits; upload type/size checks + malware scan; pip-audit, Trivy, SBOM; read-only FS, strict CORS, security headers; OWASP API Top 10 checklist | Scans clean in CI | Planned |
 | **8. Deployment + ops** | Helm/Kustomize; probes, HPA, PDBs; build → scan → push → staging → smoke → promote; tested backup/restore; runbook | Staging deploy + restore drill documented | Planned |
 | **9. Advanced** | Cross-encoder reranking, conversation memory + query rewriting, OCR + tables, multi-document chat, agent workflows. Each one measured with the Phase 2/3 evals before merging. | Eval delta per feature | Later |
@@ -387,6 +398,7 @@ See [docs/adr/](docs/adr/README.md):
 - [0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md): hybrid retrieval (RRF) and how it is evaluated — including what the eval showed that we did not want it to
 - [0008](docs/adr/0008-generation-citations-streaming.md): grounded generation, citation verification, abstention, SSE
 - [0009](docs/adr/0009-auth-and-rbac.md): JWT auth, three roles, and making row-level security actually apply
+- [0010](docs/adr/0010-web-frontend.md): web frontend: one origin, tokens in memory, citations that open the page
 
 Also: the [permission matrix](docs/permissions.md), including what no role can do.
 
