@@ -6,6 +6,7 @@ failure here means either the application filter or the database policy has a
 hole.
 """
 
+import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -399,12 +400,40 @@ async def test_a_token_cannot_read_another_orgs_document(
 
     direct = await client.get(f"/v1/documents/{doc_id}", headers=mine.headers)
     chunks = await client.get(f"/v1/documents/{doc_id}/chunks", headers=mine.headers)
+    file = await client.get(f"/v1/documents/{doc_id}/file", headers=mine.headers)
     listing = await client.get("/v1/documents", headers=mine.headers)
 
     # 404, not 403: existence is itself information.
     assert direct.status_code == 404
     assert chunks.status_code == 404
+    assert file.status_code == 404
+    assert b"ZEPPELIN" not in file.content
     assert listing.json()["total"] == 0
+
+
+async def test_any_role_in_the_org_can_open_the_original_pdf_and_it_is_audited(
+    client: httpx.AsyncClient, ingest_ctx: IngestContext, make_account: MakeAccount
+) -> None:
+    admin = await make_account(Role.ADMIN)
+    viewer = await make_account(Role.VIEWER, org_id=admin.org_id)
+    doc_id = await _upload(client, ingest_ctx, admin, "travel", "MERIDIAN")
+
+    resp = await client.get(f"/v1/documents/{doc_id}/file", headers=viewer.headers)
+    anonymous = await client.get(f"/v1/documents/{doc_id}/file")
+
+    assert resp.status_code == 200
+    stored = (await client.get(f"/v1/documents/{doc_id}", headers=viewer.headers)).json()
+    assert hashlib.sha256(resp.content).hexdigest() == stored["sha256"]
+    assert resp.headers["content-type"] == "application/pdf"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["content-disposition"].startswith("inline;")
+    assert anonymous.status_code == 401
+    events = (
+        await client.get(
+            "/v1/admin/audit", params={"action": "document.viewed"}, headers=admin.headers
+        )
+    ).json()["items"]
+    assert [(e["resource_id"], e["actor_email"]) for e in events] == [(str(doc_id), viewer.email)]
 
 
 async def test_a_token_cannot_retry_another_orgs_document(

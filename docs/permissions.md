@@ -17,6 +17,7 @@ verifies the role but forgets the tenant. See
 | `GET /v1/documents` | ✅ | ✅ | ✅ |
 | `GET /v1/documents/{id}` | ✅ | ✅ | ✅ |
 | `GET /v1/documents/{id}/chunks` | ✅ | ✅ | ✅ |
+| `GET /v1/documents/{id}/file` (the original PDF; audited) | ✅ | ✅ | ✅ |
 | `POST /v1/search` | ✅ | ✅ | ✅ |
 | `POST /v1/answers`, `/answers/stream` | ✅ | ✅ | ✅ |
 | `POST /v1/documents` (upload) | ❌ | ✅ | ✅ |

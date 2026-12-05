@@ -46,6 +46,14 @@ class PutResult:
     sha256: str
 
 
+@dataclass(frozen=True, slots=True)
+class StoredObject:
+    """An object being read. Consume ``chunks`` fully, or close it, to release the connection."""
+
+    size: int
+    chunks: AsyncIterator[bytes]
+
+
 class ObjectStore(Protocol):
     async def put_stream(
         self,
@@ -57,6 +65,14 @@ class ObjectStore(Protocol):
     ) -> PutResult: ...
 
     async def get(self, key: str) -> bytes: ...
+
+    async def open(self, key: str) -> StoredObject:
+        """Start reading an object in pieces, so a large file is never held in memory.
+
+        Raises :class:`ObjectNotFoundError` or :class:`StorageError` *before*
+        the first byte, so a caller can still choose its HTTP status.
+        """
+        ...
 
     async def delete(self, key: str) -> None: ...
 
@@ -173,6 +189,27 @@ class S3ObjectStore:
         except BotoCoreError as exc:
             raise StorageError(str(exc)) from exc
 
+    async def open(self, key: str) -> StoredObject:
+        try:
+            obj = await self._s3.get_object(Bucket=self._bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                raise ObjectNotFoundError(key) from exc
+            raise StorageError(str(exc)) from exc
+        except BotoCoreError as exc:
+            raise StorageError(str(exc)) from exc
+
+        body = obj["Body"]
+
+        async def chunks() -> AsyncIterator[bytes]:
+            # `async with body` would yield the raw HTTP response, not the
+            # StreamingBody; use the body itself and release the connection after.
+            async with body:
+                async for piece in body.iter_chunks(256 * 1024):
+                    yield piece
+
+        return StoredObject(size=obj["ContentLength"], chunks=chunks())
+
     async def delete(self, key: str) -> None:
         await self._s3.delete_object(Bucket=self._bucket, Key=key)
 
@@ -204,6 +241,15 @@ class InMemoryObjectStore:
             return self.objects[key]
         except KeyError:
             raise ObjectNotFoundError(key) from None
+
+    async def open(self, key: str) -> StoredObject:
+        data = await self.get(key)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for i in range(0, len(data), 64 * 1024):
+                yield data[i : i + 64 * 1024]
+
+        return StoredObject(size=len(data), chunks=chunks())
 
     async def delete(self, key: str) -> None:
         self.objects.pop(key, None)

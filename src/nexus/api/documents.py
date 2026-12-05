@@ -6,9 +6,11 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -19,7 +21,7 @@ from nexus.core.logging import request_id_ctx
 from nexus.db.models import Chunk, Document, DocumentStatus
 from nexus.ingest.pipeline import enqueue_safely, requeue
 from nexus.ingest.queue import new_job_id
-from nexus.storage import StorageError, UploadTooLargeError
+from nexus.storage import ObjectNotFoundError, StorageError, UploadTooLargeError
 
 router = APIRouter(prefix="/v1/documents", tags=["documents"])
 log = logging.getLogger(__name__)
@@ -295,3 +297,58 @@ async def retry_document(
     await requeue(session, queue, doc, request_id=request_id_ctx.get())
     await session.refresh(doc)
     return DocumentOut.model_validate(doc)
+
+
+@router.get(
+    "/{document_id}/file",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {PDF: {}}, "description": "The original PDF, streamed"},
+        404: {"description": "No such document in your organization"},
+        503: {"description": "Object storage unavailable"},
+    },
+)
+async def download_document(
+    document_id: uuid.UUID,
+    request: Request,
+    caller: AnyRole,
+    session: SessionDep,
+    store: StoreDep,
+) -> StreamingResponse:
+    """The original file, so a client can show a cited page. Streamed, never buffered whole.
+
+    Served inline as ``application/pdf`` with ``nosniff``: the bytes were checked
+    to be a PDF at upload, and a browser must not reinterpret them as anything else.
+    """
+    doc = await _get_owned(session, caller.org_id, document_id)
+    try:
+        obj = await store.open(doc.storage_key)
+    except ObjectNotFoundError as exc:
+        log.error("stored object missing", extra={"document_id": str(doc.id)})
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "document file not found") from exc
+    except StorageError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "storage unavailable", headers={"Retry-After": "5"}
+        ) from exc
+    await audit.record(
+        session,
+        org_id=caller.org_id,
+        action=audit.Action.DOCUMENT_VIEWED,
+        actor_user_id=caller.user_id,
+        actor_email=caller.email,
+        resource_type="document",
+        resource_id=str(doc.id),
+        request=request,
+        detail={"filename": doc.filename},
+    )
+    await session.commit()
+    return StreamingResponse(
+        obj.chunks,
+        media_type=PDF,
+        headers={
+            "Content-Length": str(obj.size),
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(doc.filename)}",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
