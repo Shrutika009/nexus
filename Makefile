@@ -14,8 +14,8 @@ help: ## List targets
 
 # ---------------------------------------------------------------- stack
 .PHONY: up down logs ps pull-models org user bench
-up: .env ## Build and start the stack: API on :8000, worker, Postgres, Redis, storage, Ollama
-	docker compose up -d --build --wait api worker
+up: .env ## Build and start the stack: web UI on :8080, API on :8000, worker, Postgres, Redis, storage, Ollama
+	docker compose up -d --build --wait api worker web
 
 down: ## Stop the stack (keeps volumes)
 	docker compose down
@@ -72,6 +72,19 @@ eval-gen: ## Generation eval: faithfulness, citations, abstention (needs `make p
 
 eval-gen-baseline: ## Accept the current generation numbers as the baseline
 	nexus-eval-gen --write-baseline
+
+.PHONY: web-install web-dev web-check web-e2e
+web-install: ## Install the web UI's dependencies (Node 20.19+)
+	cd frontend && npm ci
+
+web-dev: ## Run the web UI with hot reload on :5173, proxying /v1 to the API on :8000
+	cd frontend && npm run dev
+
+web-check: ## Web UI: lint, format check, type-check, unit tests, build
+	cd frontend && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build
+
+web-e2e: ## Web UI end-to-end test against the running stack (make up first)
+	cd frontend && npm run e2e
 
 .PHONY: lint fmt typecheck test test-integration check
 lint: ## Lint and format-check

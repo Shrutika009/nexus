@@ -19,6 +19,8 @@ x-app-env: &app-env
   NEXUS_INGEST_JOB_TIMEOUT_S: ${NEXUS_INGEST_JOB_TIMEOUT_S:-900}
   NEXUS_FAKE_EMBEDDING_DELAY_S: ${NEXUS_FAKE_EMBEDDING_DELAY_S:-0}
   NEXUS_LLM_PROVIDER: ${NEXUS_LLM_PROVIDER:-ollama}
+  # CPU-only machines may need longer: a cold model load counts against it.
+  NEXUS_LLM_TIMEOUT_S: ${NEXUS_LLM_TIMEOUT_S:-120}
   # Answering (docs/adr/0008-generation-citations-streaming.md)
   NEXUS_ANSWER_MIN_SIMILARITY: ${NEXUS_ANSWER_MIN_SIMILARITY:-0.5}
   NEXUS_ANSWER_CONTEXT_CHUNKS: ${NEXUS_ANSWER_CONTEXT_CHUNKS:-6}
@@ -71,6 +73,12 @@ services:
     image: ollama/ollama:${OLLAMA_IMAGE_TAG:-0.40.19}
     ports: ["127.0.0.1:${OLLAMA_HOST_PORT:-11434}:11434"]
     volumes: [ollama:/root/.ollama]
+    environment:
+      # Answering needs the embedding model and the LLM together; keep both
+      # loaded between questions instead of paying a cold load (minutes on CPU)
+      # after Ollama's default 5-minute idle unload.
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-2}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -120,6 +128,15 @@ services:
       redis: { condition: service_healthy }
       storage: { condition: service_healthy }
       ollama-pull: { condition: service_completed_successfully }
+
+  # Web UI on http://localhost:8080 (nginx: the built app, and /v1 proxied to the API).
+  web:
+    build: ./frontend
+    image: nexus-web:local
+    ports: ["127.0.0.1:${WEB_HOST_PORT:-8080}:8080"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
 
 volumes:
   pgdata:

@@ -12,3 +12,4 @@ tests
 docs
 *.md
 !README.md
+frontend
