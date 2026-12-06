@@ -1,6 +1,6 @@
 import type { AnswerOut, SourceOut } from '../api/types';
 import { splitCitations } from '../lib/citations';
-import { pageLabel } from '../lib/format';
+import { pageLabel, sectionPath } from '../lib/format';
 
 export interface Turn {
   id: number;
@@ -98,8 +98,8 @@ export function AnswerView({ turn, onCite }: { turn: Turn; onCite: (source: Sour
                       {s.document_title ?? s.filename}{' '}
                       <span className="muted">· {pageLabel(s.page_start, s.page_end)}</span>
                     </span>
-                    {s.heading_path.length > 0 && (
-                      <span className="muted small">{s.heading_path.join(' › ')}</span>
+                    {sectionPath(s).length > 0 && (
+                      <span className="muted small">{sectionPath(s).join(' › ')}</span>
                     )}
                     <span className="source-snippet">{s.text}</span>
                   </span>

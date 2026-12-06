@@ -1,3 +1,5 @@
+import type { SourceOut } from '../api/types';
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB'];
@@ -31,4 +33,10 @@ export function formatDateTime(iso: string): string {
 
 export function pageLabel(start: number, end: number): string {
   return start === end ? `p. ${start}` : `pp. ${start}–${end}`;
+}
+
+/** A source's heading path without a leading entry that just repeats the document title. */
+export function sectionPath(s: Pick<SourceOut, 'heading_path' | 'document_title' | 'filename'>) {
+  const title = s.document_title ?? s.filename;
+  return s.heading_path[0] === title ? s.heading_path.slice(1) : s.heading_path;
 }

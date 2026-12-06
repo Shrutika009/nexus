@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { splitCitations } from './citations';
-import { formatBytes, pageLabel } from './format';
+import { formatBytes, pageLabel, sectionPath } from './format';
 import { escapeHtml, makeMatcher, normalize } from './highlight';
 
 describe('splitCitations', () => {
@@ -65,5 +65,16 @@ describe('format', () => {
     expect(formatBytes(5 * 1024 * 1024)).toBe('5.0 MB');
     expect(pageLabel(3, 3)).toBe('p. 3');
     expect(pageLabel(3, 4)).toBe('pp. 3\u20134');
+  });
+});
+
+describe('sectionPath', () => {
+  it('drops a leading heading that only repeats the document title', () => {
+    const base = { document_title: 'Travel Policy', filename: 'travel.pdf' };
+    expect(sectionPath({ ...base, heading_path: ['Travel Policy'] })).toEqual([]);
+    expect(sectionPath({ ...base, heading_path: ['Travel Policy', '3. Meals'] })).toEqual([
+      '3. Meals',
+    ]);
+    expect(sectionPath({ ...base, heading_path: ['3. Meals'] })).toEqual(['3. Meals']);
   });
 });

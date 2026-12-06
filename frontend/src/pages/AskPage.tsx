@@ -9,7 +9,7 @@ import { AnswerView } from '../components/AnswerView';
 import type { Turn } from '../components/AnswerView';
 import { LazyPdfViewer } from '../components/LazyPdfViewer';
 import type { ViewerTarget } from '../components/PdfViewer';
-import { pageLabel } from '../lib/format';
+import { pageLabel, sectionPath } from '../lib/format';
 
 export function AskPage() {
   const [params, setParams] = useSearchParams();
@@ -96,9 +96,9 @@ export function AskPage() {
       filename: s.document_title ?? s.filename,
       page: s.page_start,
       highlight: s.text,
-      label: `Source [${s.index}] · ${pageLabel(s.page_start, s.page_end)}${
-        s.heading_path.length ? ` · ${s.heading_path.at(-1) ?? ''}` : ''
-      }`,
+      label: [`Source [${s.index}]`, pageLabel(s.page_start, s.page_end), sectionPath(s).at(-1)]
+        .filter(Boolean)
+        .join(' · '),
     });
   };
 
