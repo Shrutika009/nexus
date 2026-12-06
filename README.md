@@ -9,13 +9,18 @@ grounded in those documents with citations to the exact page. The retrieval pipe
 chunking, hybrid search, fusion, citation checking) is implemented directly rather than wrapped
 from a framework, and every quality claim is backed by an evaluation you can rerun.
 
-> **Status: Phases 0–5 built.** Two exit criteria are still open: Phase 3's answer-quality
-> numbers ([not yet measured](#not-yet-measured)) and Phase 5's demo GIF (the end-to-end test
-> it is recorded from passes; recording needs more memory than this dev machine's Docker has). Documents can be uploaded, parsed, chunked and embedded;
+> **Status: Phases 0–5 complete**, with one exit criterion open: Phase 3's answer-quality
+> numbers are [not yet measured](#not-yet-measured). Documents can be uploaded, parsed, chunked and embedded;
 > searched with tenant-scoped hybrid retrieval scored on a golden set; and answered with
 > verified citations over SSE, in a web UI where each citation opens the PDF at the cited page.
 > Auth is JWT with refresh-token rotation, three roles, Postgres row-level security and an
 > append-only audit log. Observability is next (Phase 6). See the [roadmap](#roadmap).
+
+![Demo: sign in, upload a PDF, watch it ingest, ask a question, open the cited page with the passage highlighted, check the audit log](docs/demo.gif)
+
+<sub>Recorded by the end-to-end test against the real stack on a CPU-only laptop with
+`llama3.2:1b` (the configured default is `llama3.1:8b`), which is why the first token takes
+~27 s. These are screenshots of one run, not a performance measurement.</sub>
 
 ## Design goals
 
@@ -380,7 +385,7 @@ Each phase ends with something that can be demoed, tested and measured.
 | **2. Retrieval + evaluation** | Dense + full-text search, both tenant-filtered; Reciprocal Rank Fusion (configurable k, weights); 122-question golden set labelled by evidence quote; Recall@k, MRR, nDCG, paired bootstrap, dev/test split; eval gates CI ([ADR 0007](docs/adr/0007-hybrid-retrieval-and-evaluation.md)) | Published table comparing hybrid, dense, sparse and a BM25 reference | ✅ Done ([results](docs/benchmarks/retrieval.md)): hybrid best on every metric; significant vs dense, not yet vs keyword |
 | **3. Generation + citations** | Provider interface (Ollama, swappable); numbered-citation prompt with post-generation verification; abstention on low confidence and on uncited answers; SSE streaming with cancellation and timeouts; faithfulness + citation eval harness; documents treated as untrusted ([ADR 0008](docs/adr/0008-generation-citations-streaming.md)) | Zero fabricated citations served (by construction, tested); faithfulness harness built but **numbers not yet published** | ⚠️ Code done, [eval not yet run](#not-yet-measured) |
 | **4. Multi-tenancy + auth** | HS256 access tokens + rotating refresh tokens with reuse detection; Argon2id passwords; admin/member/viewer in one dependency layer; Postgres RLS made effective via `SET LOCAL ROLE` + `org_id` on every query; append-only audit log ([ADR 0009](docs/adr/0009-auth-and-rbac.md)) | Cross-tenant suite passes (38 tests); [permission matrix](docs/permissions.md) documented | ✅ Done |
-| **5. Frontend** | React + TS + Vite + TanStack Query; upload with live status, library, streaming chat; citations open the PDF at the cited page with the passage highlighted; admin screens for users and the audit log; nginx with CSP on one origin ([ADR 0010](docs/adr/0010-web-frontend.md)) | Demo GIF | ⚠️ Built; Playwright e2e passes against the real stack (sign in → upload → live status → streamed answer → cited page highlighted → audit log). GIF not yet recorded: `DEMO=1 npm run e2e` + `scripts/demo-gif.sh` |
+| **5. Frontend** | React + TS + Vite + TanStack Query; upload with live status, library, streaming chat; citations open the PDF at the cited page with the passage highlighted; admin screens for users and the audit log; nginx with CSP on one origin ([ADR 0010](docs/adr/0010-web-frontend.md)) | Demo GIF | ✅ Done ([demo](docs/demo.gif), recorded by the Playwright e2e test that drives the real stack: sign in → upload → live status → streamed answer → cited page highlighted → audit log) |
 | **6. Observability + performance** | OpenTelemetry traces (API → retrieval → LLM); Prometheus + Grafana (per-stage p50/p95, queue depth, tokens/s); Redis caching; k6/Locust load tests → SLOs | Dashboard screenshot + load-test report in `docs/` | Next |
 | **7. Security hardening** | Per-user/org rate limits; upload type/size checks + malware scan; pip-audit, Trivy, SBOM; read-only FS, strict CORS, security headers; OWASP API Top 10 checklist | Scans clean in CI | Planned |
 | **8. Deployment + ops** | Helm/Kustomize; probes, HPA, PDBs; build → scan → push → staging → smoke → promote; tested backup/restore; runbook | Staging deploy + restore drill documented | Planned |
