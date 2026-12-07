@@ -12,6 +12,8 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from opentelemetry import trace
+
 request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 # Attributes every LogRecord has; anything else was passed via ``extra=``.
@@ -19,6 +21,13 @@ _RESERVED = frozenset(
     logging.LogRecord("", 0, "", 0, "", None, None).__dict__.keys()
     | {"message", "asctime", "taskName", "color_message"}  # last one: uvicorn ANSI dup
 )
+
+
+def _trace_ids() -> tuple[str, str] | None:
+    ctx = trace.get_current_span().get_span_context()
+    if not ctx.is_valid:
+        return None
+    return format(ctx.trace_id, "032x"), format(ctx.span_id, "016x")
 
 
 class JsonFormatter(logging.Formatter):
@@ -31,6 +40,9 @@ class JsonFormatter(logging.Formatter):
         }
         if (rid := request_id_ctx.get()) is not None:
             payload["request_id"] = rid
+        if ids := _trace_ids():
+            # Lets a log line be found from its trace in Jaeger, and vice versa.
+            payload["trace_id"], payload["span_id"] = ids
         for key, value in record.__dict__.items():
             if key not in _RESERVED and not key.startswith("_"):
                 payload[key] = value

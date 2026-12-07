@@ -111,6 +111,32 @@ class Settings(BaseSettings):
     rrf_sparse_weight: float = Field(default=1.0, ge=0)
     hnsw_ef_search: int = Field(default=100, ge=1, le=1000)
 
+    # --- caching (see docs/adr/0011-observability-and-caching.md) ---------------
+    query_embedding_cache_ttl_s: int = Field(
+        default=24 * 3600,
+        ge=0,
+        description="Cache query embeddings in Redis. Keyed by model version; 0 disables.",
+    )
+    retrieval_cache_ttl_s: int = Field(
+        default=300,
+        ge=0,
+        description=(
+            "Cache retrieval results per organization; invalidated when a document in "
+            "that org changes, and expires after this long regardless. 0 disables."
+        ),
+    )
+
+    # --- observability ------------------------------------------------------------
+    otel_endpoint: str = Field(
+        default="",
+        description="OTLP/HTTP collector, e.g. http://jaeger:4318. Empty disables tracing.",
+    )
+    otel_sample_ratio: float = Field(default=1.0, ge=0, le=1)
+    metrics_enabled: bool = Field(default=True, description="Serve Prometheus /metrics.")
+    worker_metrics_port: int = Field(
+        default=9101, ge=0, le=65535, description="Worker's Prometheus port; 0 disables."
+    )
+
     # --- answering (see docs/adr/0008-generation-citations-streaming.md) ------
     llm_provider: Literal["ollama", "fake"] = "ollama"
     llm_temperature: float = Field(default=0.0, ge=0, le=2)
@@ -135,6 +161,11 @@ class Settings(BaseSettings):
             "Abstain when the nearest chunk's cosine similarity is below this. "
             "Scale depends on the embedding model; 0 disables the gate."
         ),
+    )
+    answer_heartbeat_s: float = Field(
+        default=15.0,
+        gt=0,
+        description="Send an SSE keep-alive comment after this much silence in an answer stream.",
     )
     answer_require_citation: bool = Field(
         default=True,

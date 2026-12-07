@@ -10,10 +10,14 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from nexus.core.logging import request_id_ctx
+from nexus.observability.metrics import HTTP_DURATION, HTTP_REQUESTS
 
 REQUEST_ID_HEADER = "X-Request-ID"
 # Accept a caller-supplied ID only if it's short and harmless, so it can't inject into logs.
 _VALID_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+# Scraped every few seconds; logging each scrape would drown the access log.
+_UNLOGGED_PATHS = frozenset({"/metrics"})
 
 access_log = logging.getLogger("nexus.access")
 error_log = logging.getLogger("nexus.error")
@@ -57,17 +61,24 @@ class RequestContextMiddleware:
             status_code = 500
             await _send_500(send, request_id)
         finally:
-            access_log.info(
-                "request",
-                extra={
-                    # Explicit so the field survives deferred formatting (e.g. queued handlers).
-                    "request_id": request_id,
-                    "method": scope["method"],
-                    "path": scope["path"],
-                    "status": status_code,
-                    "duration_ms": round((time.perf_counter() - start) * 1000, 2),
-                },
-            )
+            elapsed = time.perf_counter() - start
+            # The route *template* (/v1/documents/{document_id}), never the raw
+            # path: one series per endpoint, not one per document id.
+            route = getattr(scope.get("route"), "path", None) or "unmatched"
+            HTTP_REQUESTS.labels(scope["method"], route, f"{status_code // 100}xx").inc()
+            HTTP_DURATION.labels(scope["method"], route).observe(elapsed)
+            if scope["path"] not in _UNLOGGED_PATHS:
+                access_log.info(
+                    "request",
+                    extra={
+                        # Explicit so the field survives deferred formatting (e.g. queued handlers).
+                        "request_id": request_id,
+                        "method": scope["method"],
+                        "path": scope["path"],
+                        "status": status_code,
+                        "duration_ms": round(elapsed * 1000, 2),
+                    },
+                )
             request_id_ctx.reset(token)
 
 
