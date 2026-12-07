@@ -12,6 +12,8 @@ from typing import Protocol
 from arq.connections import ArqRedis
 from arq.jobs import Job, JobStatus
 
+from nexus.observability.tracing import current_traceparent
+
 INGEST_FUNCTION = "ingest_document"
 
 
@@ -42,6 +44,8 @@ class ArqIngestQueue:
             INGEST_FUNCTION,
             str(document_id),
             request_id,
+            # The upload's trace, so the job's trace can link back to it.
+            current_traceparent(),
             _job_id=job_id,
             _queue_name=self._queue,
         )

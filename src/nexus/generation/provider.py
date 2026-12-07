@@ -15,11 +15,12 @@ import json
 import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 
 from nexus.core.config import Settings
+from nexus.observability.metrics import LLM_TOKENS, LLM_TOKENS_PER_SECOND
 
 log = logging.getLogger(__name__)
 
@@ -130,9 +131,22 @@ class OllamaLLM:
                     if piece := event.get("message", {}).get("content"):
                         yield piece
                     if event.get("done"):
+                        record_usage(event)
                         return
         except httpx.HTTPError as exc:
             raise LLMError(f"Ollama request failed: {exc!r}") from exc
+
+
+def record_usage(event: dict[str, Any]) -> None:
+    """Token counts and speed from Ollama's final event (durations are nanoseconds)."""
+    prompt, completion = event.get("prompt_eval_count"), event.get("eval_count")
+    if isinstance(prompt, int):
+        LLM_TOKENS.labels("prompt").inc(prompt)
+    if isinstance(completion, int):
+        LLM_TOKENS.labels("completion").inc(completion)
+        duration = event.get("eval_duration")
+        if isinstance(duration, int) and duration > 0:
+            LLM_TOKENS_PER_SECOND.observe(completion / (duration / 1e9))
 
 
 class FakeLLM:
