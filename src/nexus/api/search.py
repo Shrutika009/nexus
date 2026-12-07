@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from nexus.api.deps import AnyRole, SessionDep, SettingsDep, get_embedder
+from nexus.api.deps import AnyRole, RetrievalCacheDep, SessionDep, SettingsDep, get_embedder
 from nexus.auth import audit
 from nexus.ingest.embedder import Embedder, EmbeddingConfigError, EmbeddingError
 from nexus.retrieval.search import Mode, SearchConfig, search
@@ -54,6 +54,7 @@ async def search_chunks(
     session: SessionDep,
     settings: SettingsDep,
     embedder: Annotated[Embedder, Depends(get_embedder)],
+    cache: RetrievalCacheDep,
 ) -> SearchResponse:
     config = SearchConfig(
         candidates=settings.search_candidates,
@@ -82,6 +83,7 @@ async def search_chunks(
             mode=body.mode,
             config=config,
             document_ids=body.document_ids,
+            cache=cache,
         )
     except (EmbeddingError, EmbeddingConfigError) as exc:  # dense-only mode can't degrade
         raise HTTPException(

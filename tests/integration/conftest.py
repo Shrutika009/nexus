@@ -13,8 +13,10 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from nexus.cache import RetrievalCache
 from nexus.core.config import Settings, get_settings
 from nexus.db.models import Organization
 from nexus.db.session import create_engine, create_sessionmaker
@@ -68,6 +70,13 @@ async def store(settings: Settings) -> AsyncIterator[S3ObjectStore]:
 
 
 @pytest.fixture
+async def redis(settings: Settings) -> AsyncIterator[Redis]:
+    client = Redis.from_url(settings.redis_url.get_secret_value())
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
 def queue() -> RecordingQueue:
     return RecordingQueue()
 
@@ -79,6 +88,7 @@ def ingest_ctx(
     store: S3ObjectStore,
     queue: RecordingQueue,
     settings: Settings,
+    redis: Redis,
 ) -> IngestContext:
     return IngestContext(
         engine=engine,
@@ -87,6 +97,8 @@ def ingest_ctx(
         embedder=FakeEmbedder(settings.embedding_dim),
         queue=queue,
         settings=settings,
+        # As in the worker: a newly ready document invalidates its org's cached results.
+        retrieval_cache=RetrievalCache(redis, ttl_s=settings.retrieval_cache_ttl_s),
     )
 
 

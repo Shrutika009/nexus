@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nexus.auth import audit
 from nexus.auth.tokens import TokenError, decode_access_token
+from nexus.cache import RetrievalCache
 from nexus.core.config import Settings
 from nexus.db.models import Organization, Role, User
 from nexus.db.session import get_session
@@ -67,6 +68,14 @@ def get_embedder(request: Request) -> Embedder:
 def get_llm(request: Request) -> LLMProvider:
     llm: LLMProvider = request.app.state.llm
     return llm
+
+
+def get_retrieval_cache(request: Request) -> RetrievalCache | None:
+    cache: RetrievalCache | None = getattr(request.app.state, "retrieval_cache", None)
+    return cache
+
+
+RetrievalCacheDep = Annotated[RetrievalCache | None, Depends(get_retrieval_cache)]
 
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]

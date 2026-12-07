@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nexus.cache import RetrievalCache
 from nexus.core.config import Settings
 from nexus.generation.citations import (
     ABSTENTION,
@@ -42,6 +43,8 @@ from nexus.generation.provider import (
     collect,
 )
 from nexus.ingest.embedder import Embedder
+from nexus.observability.metrics import ANSWERS, observe_stage
+from nexus.observability.tracing import tracer
 from nexus.retrieval.search import Mode, SearchConfig, SearchResult, search
 
 log = logging.getLogger(__name__)
@@ -108,6 +111,7 @@ async def plan(
     settings: Settings,
     mode: Mode = Mode.HYBRID,
     document_ids: Sequence[uuid.UUID] | None = None,
+    cache: RetrievalCache | None = None,
     nonce: str | None = None,
 ) -> Plan:
     """Steps 1 and 2: retrieve and apply the confidence gate."""
@@ -126,6 +130,7 @@ async def plan(
             ef_search=settings.hnsw_ef_search,
         ),
         document_ids=document_ids,
+        cache=cache,
     )
     sources = select_sources(
         result.hits,
@@ -144,6 +149,15 @@ async def plan(
         )
     )
     return Plan(retrieval=result, sources=sources, messages=messages, abstain_reason=reason)
+
+
+def record(answer: "Answer") -> "Answer":
+    """Count the outcome and observe the answer's stage timings."""
+    ANSWERS.labels("abstained" if answer.abstained else "answered").inc()
+    for stage in ("ttft", "generation", "total"):
+        if (ms := answer.timings_ms.get(stage)) is not None:
+            observe_stage(f"answer_{stage}", ms / 1000)
+    return answer
 
 
 def abstention(p: Plan, *, reason: str, timings: dict[str, float]) -> Answer:
@@ -205,6 +219,7 @@ async def answer_question(
     settings: Settings,
     mode: Mode = Mode.HYBRID,
     document_ids: Sequence[uuid.UUID] | None = None,
+    cache: RetrievalCache | None = None,
 ) -> Answer:
     """Answer in one response. Raises :class:`LLMError` if generation fails."""
     t0 = time.perf_counter()
@@ -217,19 +232,21 @@ async def answer_question(
         settings=settings,
         mode=mode,
         document_ids=document_ids,
+        cache=cache,
     )
     timings = dict(p.retrieval.timings_ms)
     timings["retrieval"] = timings.pop("total", 0.0)
     if p.abstain_reason:
         timings["total"] = round((time.perf_counter() - t0) * 1000, 1)
-        return abstention(p, reason=p.abstain_reason, timings=timings)
+        return record(abstention(p, reason=p.abstain_reason, timings=timings))
 
     t1 = time.perf_counter()
-    async with asyncio.timeout(settings.llm_timeout_s):
-        raw = await collect(llm, p.messages, _options(settings))
+    with tracer.start_as_current_span("answer.generate"):
+        async with asyncio.timeout(settings.llm_timeout_s):
+            raw = await collect(llm, p.messages, _options(settings))
     timings["generation"] = round((time.perf_counter() - t1) * 1000, 1)
     timings["total"] = round((time.perf_counter() - t0) * 1000, 1)
-    return finish(p, check_citations(raw, len(p.sources)), settings, timings)
+    return record(finish(p, check_citations(raw, len(p.sources)), settings, timings))
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +266,7 @@ async def stream_answer(
     settings: Settings,
     mode: Mode = Mode.HYBRID,
     document_ids: Sequence[uuid.UUID] | None = None,
+    cache: RetrievalCache | None = None,
 ) -> AsyncIterator[Plan | Delta | Answer]:
     """Answer incrementally.
 
@@ -266,13 +284,14 @@ async def stream_answer(
         settings=settings,
         mode=mode,
         document_ids=document_ids,
+        cache=cache,
     )
     timings = dict(p.retrieval.timings_ms)
     timings["retrieval"] = timings.pop("total", 0.0)
     yield p
     if p.abstain_reason:
         timings["total"] = round((time.perf_counter() - t0) * 1000, 1)
-        a = abstention(p, reason=p.abstain_reason, timings=timings)
+        a = record(abstention(p, reason=p.abstain_reason, timings=timings))
         yield Delta(a.answer)
         yield a
         return
@@ -281,6 +300,9 @@ async def stream_answer(
     filt = CitationFilter(len(p.sources))
     sent: list[str] = []
     first_token_at: float | None = None
+    # Not start_as_current_span: this generator yields mid-span, and a span made
+    # "current" here would leak into the consumer's context between yields.
+    span = tracer.start_span("answer.generate")
     try:
         async with asyncio.timeout(settings.llm_timeout_s):
             async for piece in llm.stream(p.messages, _options(settings)):
@@ -293,13 +315,16 @@ async def stream_answer(
                 sent.append(safe)
                 yield Delta(safe)
     except TimeoutError as exc:
+        span.record_exception(exc)
         raise LLMError(f"generation exceeded {settings.llm_timeout_s}s") from exc
+    finally:
+        span.end()
 
     if first_token_at is not None:
         timings["ttft"] = round((first_token_at - t0) * 1000, 1)
     timings["generation"] = round((time.perf_counter() - t1) * 1000, 1)
     timings["total"] = round((time.perf_counter() - t0) * 1000, 1)
-    final = finish(p, filt.result("".join(sent)), settings, timings)
+    final = record(finish(p, filt.result("".join(sent)), settings, timings))
     # `final.answer` can differ from the pieces already sent (an uncited answer
     # becomes an abstention), so clients must render the final payload.
     yield final

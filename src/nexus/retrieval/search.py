@@ -12,13 +12,16 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nexus.cache import CachedRanking, RetrievalCache, retrieval_fingerprint
 from nexus.ingest.embedder import Embedder, EmbeddingConfigError, EmbeddingError
+from nexus.observability.metrics import SEARCHES, observe_stage
+from nexus.observability.tracing import tracer
 
 log = logging.getLogger(__name__)
 
@@ -236,35 +239,113 @@ async def search(
     mode: Mode = Mode.HYBRID,
     config: SearchConfig | None = None,
     document_ids: Sequence[uuid.UUID] | None = None,
+    cache: RetrievalCache | None = None,
 ) -> SearchResult:
     """Top-``k`` chunks for ``query`` within one organization.
 
     If the embedding service is unavailable, hybrid search degrades to keyword
-    search (and says so in ``degraded``) rather than failing.
+    search (and says so in ``degraded``) rather than failing. With ``cache``,
+    a repeated query in the same organization reuses the previous ranking
+    (chunk ids only; the chunks are always re-read under the tenant filter).
     """
-    cfg = config or SearchConfig()
+    with tracer.start_as_current_span("retrieval.search") as span:
+        span.set_attribute("retrieval.mode", mode.value)
+        span.set_attribute("retrieval.k", k)
+        result = await _search(
+            session, embedder, org_id, query, k=k, mode=mode, cfg=config or SearchConfig(),
+            document_ids=document_ids, cache=cache,
+        )  # fmt: skip
+        span.set_attribute("retrieval.hits", len(result.hits))
+        span.set_attribute("retrieval.cached", "cache" in result.timings_ms)
+        if result.degraded:
+            span.set_attribute("retrieval.degraded", True)
+    SEARCHES.labels(mode.value, str(result.degraded is not None).lower()).inc()
+    for stage, ms in result.timings_ms.items():
+        observe_stage(f"retrieval_{stage}", ms / 1000)
+    return result
+
+
+async def _fingerprint(  # noqa: PLR0917 (private helper; mirrors search()'s arguments)
+    embedder: Embedder,
+    query: str,
+    k: int,
+    mode: Mode,
+    cfg: SearchConfig,
+    document_ids: Sequence[uuid.UUID] | None,
+    cache: RetrievalCache | None,
+) -> str | None:
+    """The cache key for this retrieval, or ``None`` if it must not be cached."""
+    if cache is None:
+        return None
+    try:
+        # Dense results depend on the embedding model, so its version is in the key.
+        version = "" if mode is Mode.SPARSE else await embedder.ensure_version()
+    except (EmbeddingError, EmbeddingConfigError):
+        return None  # degraded results are never cached
+    return retrieval_fingerprint(
+        query=query,
+        k=k,
+        mode=mode.value,
+        config=asdict(cfg),
+        documents=sorted(str(d) for d in document_ids or ()),
+        model=version,
+    )
+
+
+async def _search(
+    session: AsyncSession,
+    embedder: Embedder,
+    org_id: uuid.UUID,
+    query: str,
+    *,
+    k: int,
+    mode: Mode,
+    cfg: SearchConfig,
+    document_ids: Sequence[uuid.UUID] | None,
+    cache: RetrievalCache | None,
+) -> SearchResult:
     n = max(k, cfg.candidates)
     timings: dict[str, float] = {}
     degraded: str | None = None
     t0 = time.perf_counter()
 
+    def ms(since: float) -> float:
+        return round((time.perf_counter() - since) * 1000, 1)
+
+    fingerprint = await _fingerprint(embedder, query, k, mode, cfg, document_ids, cache)
+    if (
+        cache is not None
+        and fingerprint is not None
+        and (cached := await cache.get(org_id, fingerprint))
+    ):
+        timings["cache"] = ms(t0)
+        t1 = time.perf_counter()
+        hits = await load_hits(session, org_id, [Fused(*r) for r in cached.ranked])
+        timings["load"] = ms(t1)
+        timings["total"] = ms(t0)
+        return SearchResult(
+            hits=hits, mode=mode, timings_ms=timings, top_similarity=cached.top_similarity
+        )
+
     dense: list[Candidate] = []
     if mode in (Mode.DENSE, Mode.HYBRID):
         try:
-            version = await embedder.ensure_version()
-            vector = await embedder.embed_query(query)
-            timings["embed"] = round((time.perf_counter() - t0) * 1000, 1)
+            with tracer.start_as_current_span("retrieval.embed_query"):
+                version = await embedder.ensure_version()
+                vector = await embedder.embed_query(query)
+            timings["embed"] = ms(t0)
             t1 = time.perf_counter()
-            dense = await dense_candidates(
-                session,
-                org_id,
-                vector,
-                model_version=version,
-                limit=n,
-                ef_search=cfg.ef_search,
-                document_ids=document_ids,
-            )
-            timings["dense"] = round((time.perf_counter() - t1) * 1000, 1)
+            with tracer.start_as_current_span("retrieval.dense"):
+                dense = await dense_candidates(
+                    session,
+                    org_id,
+                    vector,
+                    model_version=version,
+                    limit=n,
+                    ef_search=cfg.ef_search,
+                    document_ids=document_ids,
+                )
+            timings["dense"] = ms(t1)
         except (EmbeddingError, EmbeddingConfigError) as exc:
             if mode is Mode.DENSE:
                 raise
@@ -274,8 +355,11 @@ async def search(
     sparse: list[Candidate] = []
     if mode in (Mode.SPARSE, Mode.HYBRID):
         t2 = time.perf_counter()
-        sparse = await sparse_candidates(session, org_id, query, limit=n, document_ids=document_ids)
-        timings["sparse"] = round((time.perf_counter() - t2) * 1000, 1)
+        with tracer.start_as_current_span("retrieval.sparse"):
+            sparse = await sparse_candidates(
+                session, org_id, query, limit=n, document_ids=document_ids
+            )
+        timings["sparse"] = ms(t2)
 
     if mode is Mode.DENSE:
         ranked = _single(dense, dense=True)
@@ -289,12 +373,25 @@ async def search(
             dense_weight=cfg.dense_weight,
             sparse_weight=cfg.sparse_weight,
         )
-    hits = await load_hits(session, org_id, ranked[:k])
-    timings["total"] = round((time.perf_counter() - t0) * 1000, 1)
+    top_similarity = dense[0].score if dense else None
+    if cache is not None and fingerprint is not None and degraded is None:
+        await cache.put(
+            org_id,
+            fingerprint,
+            CachedRanking(
+                ranked=[(f.chunk_id, f.score, f.dense_rank, f.sparse_rank) for f in ranked[:k]],
+                top_similarity=top_similarity,
+            ),
+        )
+    t3 = time.perf_counter()
+    with tracer.start_as_current_span("retrieval.load"):
+        hits = await load_hits(session, org_id, ranked[:k])
+    timings["load"] = ms(t3)
+    timings["total"] = ms(t0)
     return SearchResult(
         hits=hits,
         mode=mode,
         degraded=degraded,
         timings_ms=timings,
-        top_similarity=dense[0].score if dense else None,
+        top_similarity=top_similarity,
     )

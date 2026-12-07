@@ -30,12 +30,14 @@ from typing import Any
 from sqlalchemy import delete, insert, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from nexus.cache import RetrievalCache
 from nexus.core.config import Settings
 from nexus.db.models import Chunk, Document, DocumentPage, DocumentStatus
 from nexus.ingest.chunker import ChunkingConfig, chunk_document
 from nexus.ingest.embedder import Embedder
 from nexus.ingest.parser import NoTextError, ParseError, parse_pdf
 from nexus.ingest.queue import IngestQueue, new_job_id
+from nexus.observability.metrics import CHUNKS_EMBEDDED, observe_stage
 from nexus.storage import ObjectNotFoundError, ObjectStore
 
 log = logging.getLogger(__name__)
@@ -66,6 +68,8 @@ class IngestContext:
     embedder: Embedder
     queue: IngestQueue
     settings: Settings
+    # Bumped when a document becomes searchable, so cached results don't miss it.
+    retrieval_cache: RetrievalCache | None = None
 
     @property
     def chunking(self) -> ChunkingConfig:
@@ -209,6 +213,12 @@ async def _ingest_locked(ctx: IngestContext, document_id: uuid.UUID) -> Outcome:
             )
         )
 
+    for stage, ms in timings.items():
+        observe_stage(f"ingest_{stage}", ms / 1000)
+    observe_stage("ingest_total", sum(timings.values()) / 1000)
+    CHUNKS_EMBEDDED.inc(len(drafts))
+    if ctx.retrieval_cache is not None:
+        await ctx.retrieval_cache.invalidate(org_id)
     log.info(
         "document ingested",
         extra={
