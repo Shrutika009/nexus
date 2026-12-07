@@ -31,6 +31,11 @@ x-app-env: &app-env
   # migration 0004, which runs as the owner in the `migrate` service.
   NEXUS_DB_APP_ROLE: ${NEXUS_DB_APP_ROLE:-nexus_app}
   NEXUS_DEV_ORG_HEADER: ${NEXUS_DEV_ORG_HEADER:-false}
+  # Observability and caching (docs/adr/0011-observability-and-caching.md).
+  # Tracing is on when this points at a collector: `make up-obs` sets it to Jaeger.
+  NEXUS_OTEL_ENDPOINT: ${NEXUS_OTEL_ENDPOINT:-}
+  NEXUS_QUERY_EMBEDDING_CACHE_TTL_S: ${NEXUS_QUERY_EMBEDDING_CACHE_TTL_S:-86400}
+  NEXUS_RETRIEVAL_CACHE_TTL_S: ${NEXUS_RETRIEVAL_CACHE_TTL_S:-300}
 
 services:
   postgres:
@@ -138,7 +143,57 @@ services:
       api: { condition: service_healthy }
     restart: unless-stopped
 
+  # --- observability: `make up-obs` (profile "observability") -------------------
+  # Metrics, dashboards and traces. Optional: about 400 MB of memory together.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    profiles: [observability]
+    environment:
+      # Local only (bound to 127.0.0.1): read-only anonymous access to the dashboards.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-local-only}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/nexus-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    profiles: [observability]
+    # OTLP on 4318 (inside the network only); the UI on 16686. In-memory storage:
+    # traces are for debugging, not records, and vanish on restart.
+    ports: ["127.0.0.1:${JAEGER_HOST_PORT:-16686}:16686"]
+    restart: unless-stopped
+
+  # Load generator: `python scripts/loadtest.py` (profile "loadtest").
+  k6:
+    image: grafana/k6:1.8.3
+    profiles: [loadtest]
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./eval/golden:/golden:ro
+      - ./loadtest/results:/results
+
 volumes:
   pgdata:
   objects:
   ollama:
+  prometheus:

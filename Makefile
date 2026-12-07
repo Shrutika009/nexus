@@ -13,9 +13,15 @@ help: ## List targets
 	cp .env.example .env
 
 # ---------------------------------------------------------------- stack
-.PHONY: up down logs ps pull-models org user bench
+.PHONY: up up-obs loadtest down logs ps pull-models org user bench
 up: .env ## Build and start the stack: web UI on :8080, API on :8000, worker, Postgres, Redis, storage, Ollama
 	docker compose up -d --build --wait api worker web
+
+up-obs: .env ## `make up` plus Prometheus (:9090), Grafana (:3000) and Jaeger (:16686), with tracing on
+	NEXUS_OTEL_ENDPOINT=http://jaeger:4318 docker compose --profile observability up -d --build --wait api worker web prometheus grafana jaeger
+
+loadtest: ## Load test search through nginx and write docs/benchmarks/load-test.md (stack up, `make eval` done)
+	$(PY) scripts/loadtest.py $(if $(answers),--answers $(answers),)
 
 down: ## Stop the stack (keeps volumes)
 	docker compose down

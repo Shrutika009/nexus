@@ -1,0 +1,15 @@
+# Scrapes the API and the ingestion worker inside the compose network.
+# Neither /metrics endpoint is reachable from a browser: the web container only
+# proxies /v1, and the worker's port is not published.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: nexus-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+  - job_name: nexus-worker
+    static_configs:
+      - targets: ["worker:9101"]
