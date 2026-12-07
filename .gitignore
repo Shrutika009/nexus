@@ -34,3 +34,6 @@ Thumbs.db
 
 # eval run output (published copies live in docs/benchmarks/)
 eval/results/
+
+# load-test raw output (the report is docs/benchmarks/load-test.md)
+loadtest/results/
