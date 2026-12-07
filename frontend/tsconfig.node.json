@@ -12,5 +12,11 @@
     "verbatimModuleSyntax": true,
     "strict": true
   },
-  "include": ["vite.config.ts", "e2e", "playwright.config.ts"]
+  "include": [
+    "vite.config.ts",
+    "e2e",
+    "screenshots",
+    "playwright.config.ts",
+    "playwright.screenshots.config.ts"
+  ]
 }
