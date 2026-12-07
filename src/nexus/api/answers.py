@@ -5,10 +5,12 @@ text, which is exactly what SSE is for, and it survives proxies, reconnects and
 ``curl`` without a protocol upgrade (docs/adr/0008-generation-citations-streaming.md).
 """
 
+import asyncio
+import contextlib
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nexus.api.deps import (
     AnyRole,
     Principal,
+    RetrievalCacheDep,
     SessionDep,
     SettingsDep,
     get_embedder,
@@ -30,6 +33,7 @@ from nexus.generation.answer import Answer, Delta, Plan, answer_question, stream
 from nexus.generation.prompt import Source
 from nexus.generation.provider import LLMConfigError, LLMError, LLMProvider
 from nexus.ingest.embedder import Embedder, EmbeddingConfigError, EmbeddingError
+from nexus.observability.metrics import ANSWER_STREAMS, ANSWERS
 from nexus.retrieval.search import Mode
 
 router = APIRouter(prefix="/v1", tags=["answers"])
@@ -119,6 +123,7 @@ async def ask(
     settings: SettingsDep,
     embedder: EmbedderDep,
     llm: LlmDep,
+    cache: RetrievalCacheDep,
 ) -> AnswerOut:
     """Answer a question from this org's documents, with citations.
 
@@ -137,8 +142,10 @@ async def ask(
             settings=settings,
             mode=body.mode,
             document_ids=body.document_ids,
+            cache=cache,
         )
     except (LLMError, LLMConfigError) as exc:
+        ANSWERS.labels("error").inc()
         raise _unavailable(exc) from exc
     except (EmbeddingError, EmbeddingConfigError) as exc:  # only reachable in dense-only mode
         raise HTTPException(
@@ -166,6 +173,46 @@ async def _audit_question(
         },
     )
     await session.commit()
+
+
+# An SSE comment line: clients ignore it, proxies see traffic.
+HEARTBEAT = b": keep-alive\n\n"
+
+
+async def with_heartbeat(source: AsyncIterator[bytes], *, every_s: float) -> AsyncGenerator[bytes]:
+    """Pass ``source`` through, sending a heartbeat after ``every_s`` of silence.
+
+    A model that is loading or slow on CPU can be silent for minutes after the
+    sources are sent, and proxies close connections that look idle (nginx after
+    ``proxy_read_timeout``). ``source`` runs to completion in its own task, so
+    timeouts inside it keep working; closing this generator (the client went
+    away) cancels that task, which cancels generation.
+    """
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+    async def pump() -> None:
+        try:
+            async for chunk in source:
+                queue.put_nowait(chunk)
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(pump())
+    try:
+        while True:
+            try:
+                chunk = await asyncio.wait_for(queue.get(), every_s)
+            except TimeoutError:
+                yield HEARTBEAT
+                continue
+            if chunk is None:
+                break
+            yield chunk
+        await task  # surface anything the source raised
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 def sse(event: str, data: dict[str, Any]) -> bytes:
@@ -196,6 +243,7 @@ async def ask_streaming(
     settings: SettingsDep,
     embedder: EmbedderDep,
     llm: LlmDep,
+    cache: RetrievalCacheDep,
 ) -> StreamingResponse:
     """Stream an answer as Server-Sent Events.
 
@@ -210,11 +258,12 @@ async def ask_streaming(
     await _audit_question(session, caller, request, body)
     org_id = caller.org_id
 
-    async def events() -> AsyncIterator[bytes]:
+    async def produce() -> AsyncIterator[bytes]:
         # A new session, not the request-scoped one: FastAPI closes dependency
         # sessions before the response body is streamed. It must be bound to the
         # tenant explicitly, exactly as the dependency would have.
         sessionmaker = request.app.state.sessionmaker
+        ANSWER_STREAMS.inc()
         try:
             async with sessionmaker() as own:
                 await bind_tenant(own, org_id, settings)
@@ -227,6 +276,7 @@ async def ask_streaming(
                     settings=settings,
                     mode=body.mode,
                     document_ids=body.document_ids,
+                    cache=cache,
                 ):
                     match item:
                         case Plan():
@@ -248,13 +298,17 @@ async def ask_streaming(
         except (LLMError, LLMConfigError, EmbeddingError, EmbeddingConfigError) as exc:
             # The status line is long gone, so the failure is an event, not a 503.
             log.warning("answer stream failed", exc_info=True)
+            ANSWERS.labels("error").inc()
             yield sse("error", {"detail": f"{type(exc).__name__}: {exc}"})
         except Exception:
             log.exception("answer stream failed unexpectedly")
+            ANSWERS.labels("error").inc()
             yield sse("error", {"detail": "internal error"})
+        finally:
+            ANSWER_STREAMS.dec()
 
     return StreamingResponse(
-        events(),
+        with_heartbeat(produce(), every_s=settings.answer_heartbeat_s),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
